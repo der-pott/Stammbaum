@@ -743,6 +743,15 @@ h1, h2, h3 { font-family: var(--font-display); font-weight: 500; letter-spacing:
 }
 .hit-conf-fill { height: 100%; background: var(--seal); transition: width 0.3s; }
 .hit-actions { display: flex; flex-direction: column; gap: 4px; }
+.hit-deeplink {
+  border-style: dashed;
+  background: color-mix(in oklch, var(--paper) 92%, var(--gold) 8%);
+}
+.hit-src-badge {
+  display: inline-block; margin-top: 4px;
+  font-size: 9px; letter-spacing: 0.05em; font-weight: 500;
+  color: var(--gold); text-transform: none;
+}
 .btn-outline.small { padding: 4px 10px; font-size: 11px; min-height: 28px; }
 .ext-head { margin-bottom: var(--sp-3); }
 

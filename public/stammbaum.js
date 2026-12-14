@@ -3191,7 +3191,7 @@ function renderSourceGrid(parent, sources, hits, personId) {
 function renderHitsList(parent, hits, personId) {
   if (!hits.length) {
     parent.appendChild(h('div', { class: 'meta', style: 'margin-top: 12px' },
-      'Noch keine externen Treffer gespeichert. "Recherche starten" scannt 17 Quellen.'));
+      'Noch keine externen Treffer gespeichert. "Recherche starten" scannt alle verfügbaren Quellen.'));
     return;
   }
   // Trenne pending (offen zu entscheiden) von abgeschlossenen Entscheidungen
@@ -3370,7 +3370,7 @@ function renderResearchFlowHelp() {
   const details = h('details', { class: 'research-flow-help' });
   details.appendChild(h('summary', {}, 'Wie läuft die Recherche?'));
   details.appendChild(h('ol', { class: 'flow-steps' },
-    h('li', {}, h('b', {}, '1. Recherche starten'), ' — scant 17 Quellen (Firecrawl, Wikipedia, Archive, DNB, VIAF…). Treffer landen oben als "offen".'),
+    h('li', {}, h('b', {}, '1. Recherche starten'), ' — scant alle verfügbaren Quellen (Wikipedia, Archive, DNB, VIAF, BArch, Arolsen…). Treffer landen oben als "offen". Quellen mit gestricheltem Rand sind Direkt-Suchlinks ohne Auto-Scrape.'),
     h('li', {}, h('b', {}, '2. Treffer sichten'), ' — pro Treffer: ', h('b', {}, '✓ Bestätigen'), ' (öffnet KI-Analyse der Quelle sofort), ', h('b', {}, 'Notiz'), ' (nur als Quellenlink ins Dossier), oder ', h('b', {}, 'Verwerfen'), ' (Treffer irrelevant).'),
     h('li', {}, h('b', {}, '3. Vorschläge übernehmen'), ' — jede bestätigte Quelle extrahiert via Claude Fakten (Eltern, Berufe, Wohnorte, Ausbildung, Anekdoten). Du bestätigst pro Checkbox welche in die Person übernommen werden.'),
     h('li', {}, h('b', {}, '4. ✨ KI-Update'), ' — holistische Analyse über ', h('i', {}, 'alle'), ' bestätigten Quellen + offene Treffer gleichzeitig. Nützlich wenn mehrere Quellen zusammen Zusammenhänge zeigen.'),
@@ -3475,21 +3475,29 @@ function renderHit(hit, personId) {
   const payload = hit.payload || {};
   const isImage = payload.is_image && payload.image_url;
   if (isImage) return renderImageHit(hit, personId, payload);
-  const row = h('div', { class: 'hit', 'data-status': hit.status || 'pending' },
-    h('div', { class: 'hit-src' }, (hit.source || '').toUpperCase()),
+  const isDeepLink = !!payload.deep_link;
+  const row = h('div', { class: 'hit' + (isDeepLink ? ' hit-deeplink' : ''), 'data-status': hit.status || 'pending' },
+    h('div', { class: 'hit-src' },
+      (hit.source || '').toUpperCase(),
+      isDeepLink ? h('div', { class: 'hit-src-badge', title: 'Direkt-Suchlink (kein automatischer Scrape möglich)' }, '🔗 Direkt-Suche') : null,
+    ),
     h('div', { class: 'hit-main' },
       hit.url
         ? h('a', { href: hit.url, target: '_blank', rel: 'noopener', class: 'hit-title' }, hit.title || hit.url)
         : h('div', { class: 'hit-title' }, hit.title || '—'),
       h('div', { class: 'hit-snippet' }, hit.snippet || ''),
-      h('div', { class: 'hit-conf' },
+      isDeepLink ? null : h('div', { class: 'hit-conf' },
         h('div', { class: 'hit-conf-bar' },
           h('div', { class: 'hit-conf-fill', style: `width:${Math.round((hit.confidence || 0) * 100)}%` }),
         ),
         h('span', {}, Math.round((hit.confidence || 0) * 100) + '%'),
       ),
     ),
-    state.role === 'editor' && (hit.status === 'pending' || !hit.status) ? h('div', { class: 'hit-actions' },
+    state.role === 'editor' && (hit.status === 'pending' || !hit.status) && isDeepLink ? h('div', { class: 'hit-actions' },
+      btnOutline('🔗 Portal öffnen', () => window.open(hit.url, '_blank', 'noopener'), 'small btn-accept'),
+      btnOutline('Notiz', async () => { await api.applyHit(hit.id, 'add_source_note'); await loadResearchHits(personId); await reload(); }, 'small'),
+      btnOutline('Verwerfen', async () => { await api.applyHit(hit.id, 'dismiss'); await loadResearchHits(personId); }, 'small btn-danger'),
+    ) : state.role === 'editor' && (hit.status === 'pending' || !hit.status) ? h('div', { class: 'hit-actions' },
       btnOutline('✓ Bestätigen', async () => {
         const r = await api.applyHit(hit.id, 'accept');
         if (r?.review?.review_id && r.review.suggestions) {
