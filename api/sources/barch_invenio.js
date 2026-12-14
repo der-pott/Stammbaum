@@ -1,122 +1,55 @@
-// Bundesarchiv Invenio — invenio.bundesarchiv.de Volltextsuche.
-// Portal: https://invenio.bundesarchiv.de/invenio/direktsuche/?suchbegriff=<name>
-// Scrape via Firecrawl (Playwright). Deckt NS-Bestände inkl. BDC-Restakten,
-// Wehrmachtpersonal (PERS 6), Ministerien, SS, SA, NS-Organisationen,
-// Entschädigungsakten, Reichssicherheitshauptamt. Ergänzt die Spiegel-
-// NSDAP-Mitgliederkartei.
+// Bundesarchiv Invenio — invenio.bundesarchiv.de
+// Deep-Link-Stub: liefert pro Person Direkt-Links zur Invenio-Volltextsuche.
+// Kein Firecrawl, kein automatischer Scrape — Invenio ist JSF-basiert und
+// rendert Treffer erst nach Session-Cookie + JS-Nav. Für echten Scrape wäre
+// Playwright-Session-Automation nötig (z. B. via dediziertem Arbeiter).
+//
+// Deckt NS-Bestände inkl. BDC-Restakten, Wehrmachtpersonal (PERS 6),
+// Ministerien, SS, SA, NS-Organisationen, Entschädigungsakten.
 
-import * as cheerio from 'cheerio';
-import { fetchPage, needsFirecrawlCard } from '../scrape_fetcher.js';
 import { nameParts } from '../http.js';
 
 export const META = { label: 'Bundesarchiv Invenio', url: 'https://invenio.bundesarchiv.de' };
 const LABEL = 'Bundesarchiv Invenio';
 const BASE = 'https://invenio.bundesarchiv.de';
 
-const MAX_VARIANTS = 3;
-
 export async function search(person) {
-  const { surname, full, variants, birthName } = nameParts(person);
+  const { surname, full, firstGiven } = nameParts(person);
   if (!surname) return [];
-  const queries = (variants.length ? variants : [{ name: full, primary: true }])
-    .slice(0, MAX_VARIANTS)
-    .map(v => v.name);
 
-  const seen = new Set();
   const results = [];
-  let hadBlock = false;
-  let lastUrl = BASE;
-  const surnameLc = surname.toLowerCase();
-  const birthNameLc = (birthName || '').toLowerCase();
+  // Primär-Link: direkt in die Invenio-Suche mit Nachname + Vorname.
+  const primary = `${BASE}/invenio/direktsuche/?suchbegriff=${encodeURIComponent(full)}`;
+  results.push({
+    source: 'barch_invenio',
+    title: `${LABEL}: Suche nach "${full}"`,
+    url: primary,
+    snippet: `Direkt-Link zur Volltextsuche im Bundesarchiv-Invenio (NS-Bestände: BDC-Restakten, Wehrmacht PERS 6, SS/SA, Ministerien, Entschädigung). Klicken zum manuellen Suchen; automatischer Scrape nicht möglich (JSF-Session-Login).`,
+    confidence: 0.3,
+    payload: { deep_link: true, query: full, archive: LABEL },
+  });
 
-  for (const q of queries) {
-    const url = `${BASE}/invenio/direktsuche/?suchbegriff=${encodeURIComponent(q)}`;
-    lastUrl = url;
-    const r = await fetchPage('barch_invenio', url, { timeout: 25_000 });
-    if (!r.ok) {
-      if (r.status === 403 || r.status === 503) hadBlock = true;
-      continue;
-    }
-    const html = r.html || r.text || '';
-    const markdown = r.markdown || '';
-    if (!html && !markdown) continue;
-
-    try {
-      const $ = cheerio.load(html);
-      // Invenio rendert Treffer als Listen-Items mit Signatur + Titel + Umfeld.
-      // Robust: suche Links zu /invenio/direktlink/ oder /invenio/metasuche/.
-      $('a[href*="/invenio/"]').each((_, el) => {
-        const $a = $(el);
-        const rawHref = ($a.attr('href') || '').trim();
-        const linkText = ($a.text() || '').replace(/\s+/g, ' ').trim();
-        if (!rawHref || !linkText || linkText.length < 4) return;
-        // Treffer-Links haben typischerweise /direktlink/<uuid> oder /metasuche/
-        if (!/\/invenio\/(direktlink|metasuche|verzeichnungseinheit|findbuch)/i.test(rawHref)) return;
-        const abs = rawHref.startsWith('http') ? rawHref : BASE + rawHref;
-        if (seen.has(abs)) return;
-        seen.add(abs);
-
-        let container = $a.closest('li, article, .result, .hit, .treffer');
-        if (!container.length) container = $a.parent().parent();
-        const snippet = (container.text() || linkText).replace(/\s+/g, ' ').trim().slice(0, 500);
-
-        const haystack = snippet.toLowerCase();
-        const matchesSurname = haystack.includes(surnameLc);
-        const matchesBirth = birthNameLc && haystack.includes(birthNameLc);
-        if (!matchesSurname && !matchesBirth) return;
-
-        let confidence = 0.5;
-        if (matchesSurname && matchesBirth) confidence += 0.1;
-        // Bestand erkennen: BDC, R-Bestände (NS-Ministerien), PERS 6 (Wehrmacht)
-        if (/\bBDC\b|\bR\s*\d|\bNS\s*\d|\bPERS\s*6/i.test(snippet)) confidence += 0.15;
-
-        results.push({
-          source: 'barch_invenio',
-          title: linkText.slice(0, 160),
-          url: abs,
-          snippet,
-          confidence: Math.min(1, confidence),
-          payload: { archival_reference: true, matched_query: q, archive: LABEL },
-        });
-      });
-
-      // Fallback: Falls Firecrawl Markdown-Modus, Treffer aus Markdown-Zeilen
-      if (!results.length && markdown) {
-        const lines = markdown.split('\n').filter(l => l.includes('invenio.bundesarchiv.de'));
-        for (const line of lines.slice(0, 20)) {
-          const m = line.match(/\[([^\]]+)\]\((https?:\/\/invenio\.bundesarchiv\.de[^\s)]+)\)/);
-          if (!m) continue;
-          const title = m[1].replace(/\s+/g, ' ').trim();
-          const u = m[2];
-          if (seen.has(u)) continue;
-          seen.add(u);
-          const hay = (title + ' ' + line).toLowerCase();
-          if (!hay.includes(surnameLc)) continue;
-          results.push({
-            source: 'barch_invenio',
-            title: title.slice(0, 160),
-            url: u,
-            snippet: line.replace(/\s+/g, ' ').trim().slice(0, 400),
-            confidence: 0.45,
-            payload: { archival_reference: true, matched_query: q, archive: LABEL, via: 'markdown' },
-          });
-        }
-      }
-    } catch { /* parsing error */ }
-  }
-
-  if (!results.length) {
-    if (hadBlock) return [needsFirecrawlCard('barch_invenio', LABEL, lastUrl, 'HTTP 403/503')];
-    return [{
+  // Zusätzlich: nur Nachname (breiter) + Hinweis auf BDC-Signaturen
+  if (firstGiven) {
+    results.push({
       source: 'barch_invenio',
-      title: LABEL,
-      url: lastUrl,
-      snippet: `Keine Treffer im Bundesarchiv Invenio für "${full}".`,
-      confidence: 0,
-      payload: { empty: true, query: full },
-    }];
+      title: `${LABEL}: Nachname "${surname}" (breitere Suche)`,
+      url: `${BASE}/invenio/direktsuche/?suchbegriff=${encodeURIComponent(surname)}`,
+      snippet: `Breitere Suche nur über Nachname. Nützlich wenn der Treffer unter abweichender Schreibung oder ohne Vornamen erfasst ist.`,
+      confidence: 0.2,
+      payload: { deep_link: true, query: surname, archive: LABEL, kind: 'surname_only' },
+    });
   }
 
-  results.sort((a, b) => b.confidence - a.confidence);
-  return results.slice(0, 15);
+  // Hinweis auf NS-Bestände mit Deep-Links
+  results.push({
+    source: 'barch_invenio',
+    title: `${LABEL}: BDC + NSDAP-Mitgliederkartei Bestand (manuell)`,
+    url: `${BASE}/invenio/metasuche/?begriff=${encodeURIComponent(full)}&bestand=BDC`,
+    snippet: `Direkte BDC-Bestand-Suche (Berlin Document Center). Für NSDAP-Mitgliederkarten + Parteistatistik. Hinweis: Ein Teil des BDC-Materials ist auch über das SPIEGEL Nazi-Archiv maschinenlesbar.`,
+    confidence: 0.25,
+    payload: { deep_link: true, query: full, archive: LABEL, kind: 'bdc' },
+  });
+
+  return results;
 }
