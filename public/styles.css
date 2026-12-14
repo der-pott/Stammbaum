@@ -332,6 +332,14 @@ h1, h2, h3 { font-family: var(--font-display); font-weight: 500; letter-spacing:
   stroke-dasharray: 4 4;
   opacity: 0.35;
 }
+/* Hypothetische Eltern-Verbindung: gestrichelt + reduzierte Opazitaet.
+ * Markiert unbestaetigte Zuordnungen (z.B. aus NSDAP-Kartei abgeleitete
+ * Verwandte, die noch durch Standesamts-/Kirchenbuch-Belege zu verifizieren
+ * sind). */
+.edge-parent.hypothetical {
+  stroke-dasharray: 5 3;
+  opacity: 0.55;
+}
 .edge-heart,
 .edge-glyph {
   font-family: "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", var(--font-text);

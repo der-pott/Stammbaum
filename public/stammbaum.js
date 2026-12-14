@@ -2075,7 +2075,11 @@ function renderTree() {
     for (const kid of kidsNodes) {
       const vert = document.createElementNS('http://www.w3.org/2000/svg', 'path');
       vert.setAttribute('d', `M${Math.round(kid.cx)},${barY} V${kid.y - 2}`);
-      vert.setAttribute('class', 'edge-parent');
+      // Hypothetische Eltern-Edges: dashed. Wenn ALLE eingehenden parent-Edges
+      // dieses Kindes hypothetisch sind, wird die Vertikale gestrichelt.
+      const parentEdges = state.edges.filter(e => e.type === 'parent' && e.to_id === kid.id);
+      const allHypothetical = parentEdges.length > 0 && parentEdges.every(e => e.status === 'hypothetical');
+      vert.setAttribute('class', allHypothetical ? 'edge-parent hypothetical' : 'edge-parent');
       edgeG.appendChild(vert);
     }
   }

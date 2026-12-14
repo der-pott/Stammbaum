@@ -398,6 +398,7 @@ app.get('/api/edges', requireViewer, (_req, res) => {
 });
 
 const VALID_SPOUSE_STATUS = new Set(['married', 'divorced', 'widowed', 'engaged', 'partner']);
+const VALID_PARENT_STATUS = new Set(['hypothetical']);
 
 app.post('/api/edges', requireEditor, (req, res) => {
   const { from_id, to_id, type, since, until, status } = req.body || {};
@@ -436,6 +437,11 @@ app.post('/api/edges', requireEditor, (req, res) => {
       return res.status(400).json({ error: `status must be one of ${[...VALID_SPOUSE_STATUS].join(', ')}` });
     }
     edgeStatus = s;
+  } else if (type === 'parent' && status != null) {
+    if (!VALID_PARENT_STATUS.has(status)) {
+      return res.status(400).json({ error: `parent status must be one of ${[...VALID_PARENT_STATUS].join(', ')} or null` });
+    }
+    edgeStatus = status;
   }
 
   // Resurrect soft-deleted edge instead of inserting a new row (keeps history,
@@ -465,11 +471,14 @@ app.patch('/api/edges/:id', requireEditor, (req, res) => {
   if (since !== undefined) { fields.push('since=?'); values.push(since || null); }
   if (until !== undefined) { fields.push('until=?'); values.push(until || null); }
   if (status !== undefined) {
-    if (row.type !== 'spouse') {
-      return res.status(400).json({ error: 'status only valid on spouse edges' });
-    }
-    if (status !== null && !VALID_SPOUSE_STATUS.has(status)) {
-      return res.status(400).json({ error: `status must be one of ${[...VALID_SPOUSE_STATUS].join(', ')}` });
+    if (row.type === 'spouse') {
+      if (status !== null && !VALID_SPOUSE_STATUS.has(status)) {
+        return res.status(400).json({ error: `status must be one of ${[...VALID_SPOUSE_STATUS].join(', ')}` });
+      }
+    } else if (row.type === 'parent') {
+      if (status !== null && !VALID_PARENT_STATUS.has(status)) {
+        return res.status(400).json({ error: `parent status must be one of ${[...VALID_PARENT_STATUS].join(', ')} or null` });
+      }
     }
     fields.push('status=?'); values.push(status || null);
   }
