@@ -39,6 +39,8 @@ import * as gedenkseiten from './sources/gedenkseiten.js';
 import * as onlinegedenken from './sources/onlinegedenken.js';
 import * as geneanet from './sources/geneanet.js';
 import * as europeana from './sources/europeana.js';
+import * as barch_invenio from './sources/barch_invenio.js';
+import * as arolsen from './sources/arolsen.js';
 import * as web_dossier from './sources/web_dossier.js';
 import * as web_images from './sources/web_images.js';
 import { activeBackend } from './search_backend.js';
@@ -87,6 +89,9 @@ export const SOURCES = {
   onlinegedenken:      { label: 'Online Gedenken',                         impl: onlinegedenken.search, active: true, note: 'nur nach 1990' },
   geneanet:            { label: 'Geneanet (oeffentlich)',                  impl: geneanet.search, active: true },
   europeana:           { label: 'Europeana',                               impl: europeana.search, active: !!process.env.EUROPEANA_API_KEY, note: process.env.EUROPEANA_API_KEY ? null : 'braucht EUROPEANA_API_KEY' },
+  // --- NS-Zeit-Archive (Firecrawl-ready) -----------------------------------
+  barch_invenio:       { label: 'Bundesarchiv Invenio (NS-Bestände)',      impl: barch_invenio.search, active: !!process.env.FIRECRAWL_URL, timeout: 90_000, note: process.env.FIRECRAWL_URL ? 'Volltextsuche invenio.bundesarchiv.de über Firecrawl' : 'braucht FIRECRAWL_URL' },
+  arolsen:             { label: 'Arolsen Archives (NS-Verfolgte)',         impl: arolsen.search, active: !!process.env.FIRECRAWL_URL, timeout: 90_000, note: process.env.FIRECRAWL_URL ? 'KZ/Zwangsarbeit/DP-Karten über Firecrawl' : 'braucht FIRECRAWL_URL' },
 };
 
 // Only active sources are fanned out by default; inactive ones are listed via
