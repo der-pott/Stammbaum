@@ -1248,11 +1248,45 @@ function computeLayout() {
     } catch(e){}
   }
 
+  // --- Barycentric sibling order (A3.T5) ------------------------------
+  // Birth order stays the rule, except for siblings whose slot is tied to
+  // another root subtree (a spouse's birth parents, a cross-tree spouse or
+  // parent): they move to the side where that subtree sits, so the line to
+  // it does not cross the bar of their own siblings. Key per sibling = mean
+  // direction (-1 left, +1 right) of its links in root order; a stable sort
+  // keeps birth order among equal keys, so the result is deterministic.
+  if (rootAnchors.length > 1) {
+    const rootIdx = new Map();
+    rootAnchors.forEach((r, i) => { for (const n of collectSubtreeIds(r)) if (!rootIdx.has(n)) rootIdx.set(n, i); });
+    for (const [a, kids] of childSlotsOfAnchor) {
+      if (kids.length < 2 || !rootIdx.has(a)) continue;
+      const own = rootIdx.get(a);
+      const keyOf = (c) => {
+        const inside = collectSubtreeIds(c);
+        const slot = slotByAnchor.get(c);
+        let sum = 0, n = 0;
+        for (const pid of [c, ...(slot ? slot.satellites : [])]) {
+          const linked = [...(parentOf.get(pid) || []), ...(spouseOf.get(pid) || [])];
+          for (const o of linked) {
+            if (inside.has(o) || !rootIdx.has(o)) continue;
+            const ri = rootIdx.get(o);
+            if (ri === own) continue;
+            sum += ri < own ? -1 : 1; n++;
+          }
+        }
+        return n ? sum / n : 0;
+      };
+      const keys = new Map(kids.map((c, i) => [c, [keyOf(c), i]]));
+      kids.sort((x, y) => keys.get(x)[0] - keys.get(y)[0] || keys.get(x)[1] - keys.get(y)[1]);
+    }
+  }
+
   // --- place slots top-down -------------------------------------------
   // Each slot has: anchorX, satelliteXs (one per satellite), y
   const slotPos = new Map();   // anchorId -> {anchorCx, satCx: Map<satId, cx>, y, slotLeftX, width}
 
   const marginL = 80, marginT = 80, marginB = 60, marginR = 80;
+  const UPSTREAM_PAD = 32;   // clearance of an upstream couple to other nodes in its row
 
   function placeSlotAt(a, slotLeftX, y) {
     const slot = slotByAnchor.get(a);
@@ -1350,20 +1384,124 @@ function computeLayout() {
 
   // Place roots left-to-right.
   let cursor = marginL;
+  const topLevel = [];   // roots and unreached anchors in placement order
   for (const r of rootAnchors) {
     const w = subtreeWidth.get(r) || widthOf(r);
     const slotW = slotByAnchor.get(r).width;
     const slotLeftX = cursor + (w - slotW) / 2;  // center the slot inside its subtree
     layoutSlot(r, slotLeftX, marginT + (gen.get(r) ?? 0) * ROW_H);
+    topLevel.push(r);
     cursor += w + FAMILY_GAP;
+  }
+
+  function dropTargetCx(a) {
+    // Same rule as layoutSlot: midpoint of anchor and dominant co-parent.
+    const sPos = slotPos.get(a);
+    const counts = new Map();
+    for (const c of childSlotsOfAnchor.get(a) || []) {
+      const other = (parentOf.get(c) || []).find(x => x !== a) || null;
+      counts.set(other, (counts.get(other) || 0) + 1);
+    }
+    let dominant = null, best = -1;
+    for (const [cop, n] of counts) if (n > best) { best = n; dominant = cop; }
+    return dominant && sPos.satCx.has(dominant) ? (sPos.anchorCx + sPos.satCx.get(dominant)) / 2 : sPos.anchorCx;
+  }
+  function slotContour(a) {
+    const pos = slotPos.get(a);
+    const ct = new Map([[pos.y, [pos.slotLeftX, pos.slotLeftX + pos.width]]]);
+    // Upstream couples above anchor or satellites of this slot.
+    const ups = [];
+    for (const id of [a, ...pos.satCx.keys()]) {
+      const uc = upstreamCouples.get(id);
+      if (!uc || !personById.get(uc.anchorId) || !personById.get(uc.satId)) continue;
+      const cx = id === a ? pos.anchorCx : pos.satCx.get(id);
+      ups.push({ cx, w: widthOf(uc.anchorId) + widthOf(uc.satId) + MARRIAGE_GAP });
+    }
+    if (ups.length) {
+      const total = ups.reduce((s, u) => s + u.w, 0) + (ups.length - 1) * (2 * UPSTREAM_PAD + 1);
+      const mid = ups.reduce((s, u) => s + u.cx, 0) / ups.length;
+      ct.set(pos.y - ROW_H, [mid - total / 2 - 1, mid + total / 2 + 1]);
+    }
+    return ct;
+  }
+  function mergeContour(into, ct, dx = 0) {
+    for (const [y, [l, r]] of ct) {
+      const cur = into.get(y);
+      into.set(y, cur ? [Math.min(cur[0], l + dx), Math.max(cur[1], r + dx)] : [l + dx, r + dx]);
+    }
+    return into;
+  }
+  // Smallest horizontal distance from `left` to `right` over shared rows.
+  function contourGap(left, right) {
+    let gap = Infinity;
+    for (const [y, [l]] of right) {
+      const o = left.get(y);
+      if (o) gap = Math.min(gap, l - o[1]);
+    }
+    return gap;
+  }
+  // Placement order, not list order: x of the slot, id as tiebreak.
+  const byLeftX = (ids) => ids.sort((p, q) => slotPos.get(p).slotLeftX - slotPos.get(q).slotLeftX || (p < q ? -1 : 1));
+  // Packs the subtrees in `ids` left to right (each already compacted).
+  // Returns the merged contour.
+  function packRow(ids, contours, gap) {
+    const acc = new Map();
+    for (let i = 0; i < ids.length; i++) {
+      let dx = 0;
+      if (i > 0) {
+        const g = contourGap(acc, contours.get(ids[i]));
+        if (g !== Infinity) dx = gap - g;
+      }
+      if (dx) shiftSubtree(ids[i], dx);
+      mergeContour(acc, contours.get(ids[i]), dx);
+    }
+    return acc;
+  }
+  function compactSubtree(a, visited) {
+    visited.add(a);
+    const kids = byLeftX((childSlotsOfAnchor.get(a) || []).filter(k => slotPos.has(k) && !visited.has(k)));
+    const own = slotContour(a);
+    if (!kids.length) return own;
+    const contours = new Map(kids.map(k => [k, compactSubtree(k, visited)]));
+    const acc = packRow(kids, contours, SIBLING_GAP);
+    const mid = (slotPos.get(kids[0]).anchorCx + slotPos.get(kids[kids.length - 1]).anchorCx) / 2;
+    const dx = dropTargetCx(a) - mid;
+    for (const k of kids) shiftSubtree(k, dx);
+    return mergeContour(own, acc, dx);
+  }
+  function compactLayout(order) {
+    const visited = new Set();
+    // An anchor whose only parents are satellites is a root AND a child slot;
+    // it belongs to its parents' subtree, not to the root row.
+    const isChildSlot = new Set();
+    for (const kids of childSlotsOfAnchor.values()) for (const k of kids) isChildSlot.add(k);
+    const tops = [...order.filter(a => !isChildSlot.has(a)), ...order.filter(a => isChildSlot.has(a))];
+    const contours = new Map();
+    for (const a of tops) if (slotPos.has(a) && !visited.has(a)) contours.set(a, compactSubtree(a, visited));
+    const ids = byLeftX([...contours.keys()]);
+    const acc = packRow(ids, contours, FAMILY_GAP);
+    let right = marginL;
+    for (const [, [, r]] of acc) right = Math.max(right, r);
+    return right;
   }
   // Orphan anchors not placed (not reached from roots):
   for (const a of isAnchor) {
     if (slotPos.has(a)) continue;
     const slot = slotByAnchor.get(a);
     layoutSlot(a, cursor, marginT + (gen.get(a) ?? 0) * ROW_H);
+    topLevel.push(a);
     cursor += slot.width + FAMILY_GAP;
   }
+
+  // --- Tidy-tree compaction (A3.T5) -----------------------------------
+  // layoutSlot reserves the FULL subtree width per child, so subtrees that
+  // are wide in different generations stand apart. Reingold-Tilford style:
+  // bottom-up, every subtree gets a contour (per row the leftmost and
+  // rightmost x) and slides towards its left neighbour until the contours
+  // keep the gap; then the children are re-centred under their parent.
+  // Room for upstream couples (placed later, above their child) is part of
+  // the contour. Deterministic: order and data only, no randomness.
+  cursor = compactLayout(topLevel) + FAMILY_GAP;
 
   // --- derive node positions from slot placement ----------------------
   const nodes = [];
@@ -1448,7 +1586,6 @@ function computeLayout() {
   //    normal anchor pipeline — they fall through to the orphan pass and get
   //    the usual cross-tree dashed birth-arc. This is the safe fallback that
   //    guarantees no node overlap even in dense trees.
-  const UPSTREAM_PAD = 32;
   const upstreamNodes = [];
   const toPlace = [];
   for (const [childId, uc] of upstreamCouples) {
@@ -1583,6 +1720,16 @@ function computeLayout() {
     }
     for (const [, pos] of slotPos) {
       pos.y += topShift;
+    }
+  }
+  // Same to the left: an upstream couple may sit left of the first slot.
+  const leftShift = (minX2 < marginL) ? (marginL - minX2) : 0;
+  if (leftShift > 0) {
+    for (const n of nodes) { n.x += leftShift; n.cx += leftShift; }
+    for (const [, pos] of slotPos) {
+      pos.anchorCx += leftShift;
+      for (const [k, v] of pos.satCx) pos.satCx.set(k, v + leftShift);
+      pos.slotLeftX += leftShift;
     }
   }
   const finalMaxY = Math.max(...nodes.map(n => n.y + n.h));
