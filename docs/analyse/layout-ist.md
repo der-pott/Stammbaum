@@ -36,7 +36,7 @@ Zeilenangaben beziehen sich auf `public/stammbaum.js`.
 - Mechanismus: `barY` hängt nur von der Zeile der Eltern ab, nicht von der Familie. Jede Familie zeichnet ihren Balken auf dieselbe Höhe. Sobald sich die x-Bereiche zweier Balken überschneiden, laufen sie kollinear übereinander. Man sieht nicht mehr, welcher Abwurf zu welchem Balken gehört.
 - Fall (echt): Kinder von **Otto Heinrich August Pott (90028813) + Elisabeth Viktoria Pott (428b2ba3)** (Herbert Otto 306 / Günther 1030 / Erhard 1374, Balken y=490, x 306…1374) und die Birth-Linie von **Anna Bertha Gertrud Pott (f3fcaeae)**, geb. Heinicke, Eltern **August Heinicke (51e575eb) + Anna Edith Slatosch (f36ea13b)** (Balken y=490, x 502…2828). Überlappung auf x 502…1374. Anna Bertha wirkt dadurch wie ein Kind von Otto/Elisabeth.
   Dieselbe Linie y=490 trägt außerdem den Balken von **Uri Elsner (74c99775)** zu **Gisela Sehnke (d59569c3)** und **Waldtraut Flegel (743c9cb9)** (x 1848…4764), überlagert mit dem vorigen auf x 1848…2828.
-- Fall (Fuzz): Seed 118 (9 Personen), Upstream-Paare `UF3/UM4` und `UF5/UM6`, Überlagerung y=246, x 512…544 (siehe U7).
+- Fall (Fuzz): Seed 118 (9 Personen), Upstream-Paare `UF3/UM4` und `UF5/UM6`, Überlagerung y=246, x 512…544 (siehe U5).
 - Screenshot: `bilder/u1-balken-kollinear-pott-heinicke.png`.
 
 ### Ursache U2: Kinder desselben Elternteils werden in getrennte Abwurf-Gruppen zerlegt (zwei Balken, zwei Abwurfpunkte)
@@ -51,7 +51,8 @@ Zeilenangaben beziehen sich auf `public/stammbaum.js`.
 - Fundstelle: `stammbaum.js:2005-2027` (Zusatzdurchlauf „forced-satellite children"), Erzeugung der Satelliten-Regel `:800-824` und `:836-857`, Gruppierung in Zeilen `:1301-1318`.
 - Mechanismus: Wer als angeheiratete Person Satellit im Slot des Partners ist, liegt dort, wo der Partner liegt (Heiratsregel). Seine Eltern liegen in einem ganz anderen Teilbaum. Der Zusatzdurchlauf zeichnet trotzdem einen durchgezogenen Inline-T-Abwurf (statt eines Bogens). Das Ergebnis ist ein Balken über Tausende Pixel, der alle Knoten und Balken der Zwischenzone überlagert. Das ist die häufigste Quelle der kollinearen Überlagerungen in den echten Daten.
 - Fall (echt): Balkenlängen 2916 px (Uri Elsner → Gisela Sehnke + Waldtraut Flegel), 2326 px (Heinicke/Slatosch → Anna Bertha Gertrud Pott), 1586 px (Hans Heinz Flegel → Beate Radke), 1083 px (Gisela Sehnke + Erich Sehnke → **Iris-Andrea Pott-Sehnke (5658b02a)**). Im Screenshot U1 sichtbar (Balken läuft rechts aus dem Bild); zusätzlich `bilder/u5-kreuzung-langbalken-flegel.png`: der lange Elsner-Balken endet bei Waldtraut Flegel und liest sich dort wie das Kind von Max und Anna Flegel.
-- Fall (Fuzz): nicht belegt. Der Fuzz-Generator erzeugt keine Kinder mit eigenen Eltern, die zugleich angeheiratet sind. Dieser Fall liegt außerhalb dessen, was `fuzz_layout.js` abdeckt.
+- Screenshots je Echtfall: Elsner-Balken (2916 px) `bilder/u3-satellitenbalken-elsner.png`; Iris-Andrea Pott-Sehnke (1083 px, `M857,750 H1940`) `bilder/u3-satellitenbalken-iris-andrea.png`; Heinicke/Slatosch → Anna Bertha Gertrud Pott (2326 px) `bilder/u1-balken-kollinear-pott-heinicke.png`; Hans Heinz Flegel → Beate Radke (1586 px) `bilder/u2-doppelbalken-flegel.png`.
+- Fall (Fuzz): **bewusst keiner.** Der Fuzz-Generator (`fuzz_layout.js:25-83`) legt Kinder immer unter dem Elternpaar an, das sie erzeugt hat; ein Kind, das zugleich angeheiratet ist und eigene Eltern in einem fremden Teilbaum hat, kommt in `makeTree` nicht vor. Der Fall lässt sich mit dem vorhandenen Generator also nicht erzeugen (nicht nur nicht gefunden). Die vier Echtfälle oben sind die alleinigen Fälle für U3.
 
 ### Ursache U4: Upstream-Paar-Abwurf nutzt eine andere Balkenhöhe und kreuzt fremde Abwürfe
 
@@ -72,7 +73,7 @@ Zeilenangaben beziehen sich auf `public/stammbaum.js`.
 - Fundstellen: Ankerwahl `stammbaum.js:826-864` (jede Person ohne Eltern und ohne anker-tragenden Partner wird eigener Anker, Satellit wird nur, wer mit einem **bereits** feststehenden Anker verheiratet ist); Bogen `:1946-1981` (`M na.cx,y1 Q mx,my nb.cx,y2`, Kontrollpunkt `my = ... - 30`).
 - Mechanismus: Zwei Ehepartner ohne Eltern und ohne gemeinsames Kind sind beide Anker. Es gibt keinen Slot und damit keine Ehelinie (`drawSpouseSegment`, `:1881-1914`), sondern einen Bogen. Der Bogen startet und endet in der Avatar-Mitte, läuft also durch beide Avatare und krümmt sich nur 30 px, wo Beschriftung und Herz hinkommen.
 - Fall (Fuzz): Seed 34 (2 Personen: `P0 Fam0` ↔ `M1 Fam0`, verheiratet, keine Kinder): Weg `M144,116 Q236,86 328,116`. Screenshot: `bilder/f1-ehepaar-bogen-seed34.png`. Seed 118 zeigt zusätzlich den Bogen zur geschiedenen Ex-Frau (`P0 Fam0` ↔ `X2 Fam0`, `M328,376 Q420,346 512,376`).
-- Fall (echt): **Ludwig Slatosch (8cf5a897) ↔ Anna Edith Slatosch (f36ea13b)**: zwei Anker (Ludwig hat Eltern, Anna Edith ist Satellit bei August Heinicke), Bogen `M3078,376 Q3000.75,346 2923.5,376`.
+- Fall (echt): **Ludwig Slatosch (8cf5a897) ↔ Anna Edith Slatosch (f36ea13b)**: zwei Anker (Ludwig hat Eltern, Anna Edith ist Satellit bei August Heinicke), Bogen `M3078,376 Q3000.75,346 2923.5,376`. Screenshot: `bilder/u6-bogen-slatosch-echt.png` (Bogen rot markiert, beginnt und endet in den Avatar-Mitten).
 
 ### Ursache U7: Remote-Elternbogen startet im eigenen Namensblock und ist ein freier Bézier quer durch die Zeile
 
@@ -84,14 +85,16 @@ Zeilenangaben beziehen sich auf `public/stammbaum.js`.
 
 - Fundstelle: `stammbaum.js:2158-2162` (`M anchor.cx,y H sat.cx`) im Gegensatz zu `:1894-1895` (`xL = left.cx + AVATAR_R`, `xR = right.cx - AVATAR_R`).
 - Mechanismus: Die Linie beginnt und endet in der Avatar-Mitte, nicht am Avatarrand. Sie ist unter den Knoten gezeichnet und daher meist verdeckt, aber geometrisch eine Linie durch fremde Flächen, und sie liegt für Auswertung und Export (z. B. SVG-Druck ohne gefüllte Avatare) falsch.
-- Fall (echt): **Elisabeth Pott (213d77d2) + Herbert Pott (87c874fd)**, Linie `M648,116 H832`; ebenso Josef/Karoline Slatosch, Max/Anna Flegel, Jablonski-Paar. Fall (Fuzz): 223 von 300 Seeds mit Upstream-Paar.
+- Fall (echt): **Elisabeth Pott (213d77d2) + Herbert Pott (87c874fd)**, Linie `M648,116 H832`; ebenso Josef/Karoline Slatosch, Max/Anna Flegel, Jablonski-Paar. Screenshot: `bilder/u8-ehelinie-mitte-zu-mitte-pott.png` (Linie rot markiert, läuft durch beide Avatare).
+- Fall (Fuzz): Seed 118, Upstream-Paar `UF3`/`UM4`, Linie `M452,116 H636`. Screenshot: `bilder/u8-ehelinie-mitte-zu-mitte-seed118.png`. (Häufigkeit: das Muster tritt in 223 von 300 Seeds auf, siehe Abschnitt 1.)
 
 ### Ursache U9: Kinder-Mitte und Eltern-Abwurf werden nach verschiedenen Regeln berechnet, daher schiefe Zentrierung
 
 - Fundstellen: Positionierung `stammbaum.js:1310-1341` (`kids = childSlotsOfAnchor`, nur Anker-Kinder; `targetCx` aus dominantem Koelternteil); Zeichnen `:2013-2027` (fügt Satelliten-Kinder hinzu) und `:2041-2044` (Abwurf je Gruppe). Zusätzlich der Resolver `:1622-1637` (verschiebt `row[k..]` nach rechts, ohne Eltern/Kinder mitzuziehen) und `:1656-1667`.
 - Mechanismus: Das Layout zentriert nur die Anker-Kinder über der Paarmitte. Der Renderer nimmt Satelliten-Kinder in den Balken auf und wählt je Gruppe einen eigenen Abwurf. Der Resolver verschiebt einzelne Knoten ohne ihre Nachbarn in der Familie. Folge: Abwurf liegt nicht mehr mittig über dem Balken.
-- Fall (echt): **Rosenbaum-Balken** (Albert Karl/Maria Helene → Anna Edith Slatosch, Armin, Gertrud): Abwurf 3339, Kinder-Mitte 3183, Versatz +156 px (y=230). Göhre: Versatz 62 px (y=1010, Birgit allein, U2 b).
-- Fall (Fuzz): Seed 280 (71 Personen): 4 Zentrierungsfehler (bis 295 px) **nur mit** Resolver; ohne Resolver 0 Fehler, aber 4 Knoten-Überlappungen (gemessen mit `MAX_ITER=0` in einer lokalen Kopie des Codes). Seeds 173, 122, 257 (Versatz 388, 305, 282 px) zeigen Fehler unabhängig vom Resolver. Ihre Ursache ist **nicht weiter isoliert**; die Seeds haben Remote-Bögen und Satelliten-Kinder, sie fallen also vermutlich unter U3/U7/U9.
+- Fall (echt): **Rosenbaum-Balken** (Albert Karl/Maria Helene → Anna Edith Slatosch, Armin, Gertrud): Abwurf 3339, Kinder-Mitte 3183, Versatz +156 px (y=230). Göhre: Versatz 62 px (y=1010, Birgit allein, U2 b). Screenshots: Rosenbaum `bilder/u9-zentrierung-rosenbaum.png` (Abwurf-Stummel bei x=3339 weit rechts der Balkenmitte, Balken rot markiert); Göhre `bilder/u3-doppelbalken-goehre.png`.
+- Fall (Fuzz): Seed 280 (71 Personen): vier Balken in Zeile y=750 mit Abwurf am Balkenende statt in der Mitte: `M3912,750 H4396` mit Abwurf `M3912,740 V750` (Kinder-Mitte 4207,5, Versatz −295,5 px), `M5286,750 H5751` (−295,5 px), `M2073,750 H2761` (−136 px), `M3327,750 H3543` (−136 px). Mit Resolver 4 Fehler (bis 295 px); ohne Resolver 0 Fehler, aber 4 Knoten-Überlappungen (gemessen mit `MAX_ITER=0` in einer lokalen Kopie des Codes). Screenshot: `bilder/u9-zentrierung-seed280.png` (Balken `M3912,750 H4396`, Abwurf-Stummel links außen).
+- **Offen, nicht belegt:** Die Seeds 173, 122 und 257 (Versatz 388, 305, 282 px) zeigen Zentrierungsfehler unabhängig vom Resolver. Ihre Ursache ist nicht isoliert, sie haben Remote-Bögen und Satelliten-Kinder. Sie gehören **nicht** zu den belegten Fällen von U9 und haben bewusst keinen Screenshot; die Zuordnung zu U3/U7/U9 ist nur eine Vermutung und ist eine Folgeaufgabe.
 
 ### Ursache U10: Lücken durch Teilbaum-Breitenreservierung je Wurzel über alle Generationen
 
@@ -128,12 +131,21 @@ Zeilenangaben beziehen sich auf `public/stammbaum.js`.
 | Datei | Ursache | Fall |
 |---|---|---|
 | `u1-balken-kollinear-pott-heinicke.png` | U1, U3 | Pott/Heinicke, y=490 |
-| `u2-doppelbalken-flegel.png` | U2 | Flegel, y=750 |
+| `u2-doppelbalken-flegel.png` | U2, U3 | Flegel, y=750 (auch Hans Heinz → Beate Radke) |
 | `u3-doppelbalken-goehre.png` | U2, U9 | Göhre, y=1010 |
+| `u3-satellitenbalken-elsner.png` | U3 | Elsner-Balken `M1848,490 H4764` |
+| `u3-satellitenbalken-iris-andrea.png` | U3 | Iris-Andrea Pott-Sehnke `M857,750 H1940` |
 | `u4-kreuzung-upstream-slatosch.png` | U4 | Slatosch/Rosenbaum, y=246 |
 | `u5-kreuzung-langbalken-flegel.png` | U3, U4 | Max/Anna Flegel → Hans Heinz, Elsner-Balken |
 | `u6-uebersicht-luecken.png` | U10, U3 | Gesamtbaum, Lücken und lange Balken |
+| `u6-bogen-slatosch-echt.png` | U6 | Ludwig/Anna Edith Slatosch, Bogen (echt) |
+| `u8-ehelinie-mitte-zu-mitte-pott.png` | U8 | Elisabeth/Herbert Pott `M648,116 H832` (echt) |
+| `u8-ehelinie-mitte-zu-mitte-seed118.png` | U8 | Fuzz-Seed 118, `UF3`/`UM4` `M452,116 H636` |
+| `u9-zentrierung-rosenbaum.png` | U9 | Rosenbaum-Balken, Versatz +156 px (echt) |
+| `u9-zentrierung-seed280.png` | U9 | Fuzz-Seed 280, Balken `M3912,750 H4396`, −295,5 px |
 | `f1-ehepaar-bogen-seed34.png` | U6 | Fuzz-Seed 34 |
 | `f2-upstream-balken-seed118.png` | U5, U6 | Fuzz-Seed 118 |
 | `f3-remote-bogen-label-seed230.png` | U7 | Fuzz-Seed 230 |
 | `f4-kreuzung-upstream-seed71.png` | U4 | Fuzz-Seed 71 |
+
+Abdeckung: jede Ursache U1 bis U10 hat mindestens einen bebilderten Fall; jeder genannte Echt- und Fuzz-Fall hat ein Bild, mit zwei ausdrücklich ausgewiesenen Ausnahmen: U3 hat keinen Fuzz-Fall (Generator kann ihn nicht erzeugen), und die Seeds 173/122/257 sind als offen ausgewiesen. Alle Bilder stammen aus dem unveränderten Frontend gegen die lokale DB-Kopie; rot gestrichelte Linien und Beschriftungen sind nachträglich als Markierung eingefügt (nicht Teil der App).
