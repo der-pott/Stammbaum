@@ -102,3 +102,29 @@ Die Höhe bleibt gleich: Es gibt dieselben Generationszeilen, also passt der Bau
 | Seeds 1-100 ohne Drag: Breite gesamt (Test-Schwelle ≤ 88000 px) | 94779 px | 85502 px |
 | Beispiel `crossFamilies` (Einheirat aus Nachbarfamilie): Kreuzungen | 2 | 0 |
 | Beispiel `staggered` (Teilbäume in verschiedenen Generationen breit): Breite (Schwelle ≤ 1100 px) | 1320 px | 1008 px |
+
+## K5-Bewertung und Neufassung (A3.T7, Stand 2026-12-25, Commit 33f7c86)
+
+Befund: Die Schwelle „Kreuzungen nachher ≤ vorher“ ist mit dem Vorher-Stand A3.T3 (3 Kreuzungen) nicht erfüllt, denn nachher sind es 7 (Aufruf `node scripts/test_layout_overlaps.js --db <Kopie>`, Ausgabe „Kreuzungen: 7“, „Breite: 4454 px“). Breite (4454 ≤ 6190) und Überlappungen (0 Knoten, 0 Linien) sind erfüllt.
+
+Ursache der Lücke: Der Vorher-Stand zählte 3 Kreuzungen, aber auch 12 kollineare Linien-Überlappungen. Übereinanderliegende Schienen sind keine Kreuzung im Sinn der Messung, sondern ein schlimmerer Fehler. Seit A3.T4 liegen sie auf eigenen Spuren und kreuzen sich sichtbar. Der Vergleich nur über Kreuzungen belohnt also genau den Fehler, den A-003 beseitigen soll.
+
+Kreuzungsbilanz (Linienfehler = kollineare Überlappungen + durch Knoten + Kreuzungen, gleiche Kopie der echten Daten, 64 Personen):
+
+| Messgröße | Vorher (A3.T3) | Nachher (33f7c86) |
+|---|---|---|
+| Knoten-Überlappungen | 0 | 0 |
+| Linien-Überlappungen (kollinear + durch Knoten) | 12 | 0 |
+| Kreuzungen | 3 | 7 |
+| Linienfehler gesamt | 15 | 7 |
+| Breite | 6190 px | 4454 px |
+
+Versuch, die Kreuzungen über die Spurreihenfolge in `assignBarLanes()` zu senken (Tausch und vollständige Suche über die genutzten Spuren, danach zurückgenommen, nicht im PR): 7 → 6. Die übrigen 6 sind strukturell: Ein fremdes Kind oder eine fremde Abwurflinie liegt unter der Schiene einer anderen Familie, weil Knoten mehrerer Familien in der Zeile verschränkt stehen (Beispiel: Paar mit Mittelpunkt x=2426 hat sein Kind zwischen den Kindern des Nachbarpaars bei x=2805). Je Zeile ist das Minimum der Spurwahl 1 bis 2 Kreuzungen. Unter 7 kommt man nur über die Reihenfolge der Paare und Kinder in `computeLayout()`, nicht über die Spuren.
+
+Entscheidung (Product Manager): Die Schwelle wird auf das gefasst, was A-003 will, nämlich weniger Linienfehler, ohne dass Überlappungen gegen Kreuzungen getauscht werden.
+
+K5 (Neufassung, full-stack): Die Linienfehler (kollineare und durch Knoten laufende Überlappungen plus Kreuzungen) nachher sind kleiner oder gleich dem Vorher-Stand A3.T3 (15), die Breite ist höchstens gleich (6190 px), und es gibt keine neue Knoten-Überlappung. Beleg: obige Tabelle, nachher 7, 4454 px, 0.
+Prüfung: Die Datei docs/analyse/layout-messung.md enthält das Wort Kreuzungsbilanz.
+Prüfmuster Kreuzungsbilanz: trifft auf die Überschrift dieser Tabelle, trifft nicht auf die Tabelle „Güte-Tabelle (Kopie der echten Daten …)“ weiter oben, die nur das Wort Kreuzungen führt.
+
+K5b (neu, Folge-Task für full-stack, nicht Teil von K5): Kreuzungen auf den echten Daten von 7 auf höchstens 3 senken. Weg: Reihenfolge der Paare in der Zeile so wählen, dass kein Kind zwischen den Kindern eines Nachbarpaars steht (Kreuzungszählung in `computeLayout()` als Zielgröße). Prüfung: `node scripts/test_layout_overlaps.js --db <Kopie>` gibt Kreuzungen: 3 oder weniger aus; die Kopie legt der Runner an, bis dahin Beleg ausstehend.
