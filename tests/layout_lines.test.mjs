@@ -160,3 +160,82 @@ test('Drag-and-Drop: Verschiebung bleibt erhalten', () => {
   const after = R.render(twoCouples, { S: { dx: 600 } }).nodes.find(n => n.id === 'S').cx;
   assert.ok(after - before >= 600, `S sollte >= 600 px nach rechts gehen, ist ${after - before}`);
 });
+
+// ---------------------------------------------------------------------------
+// Automatic alignment (A3.T5): sibling order by barycenter and tidy-tree
+// compaction run inside computeLayout() on every load. Red before A3.T5.
+const PY = (id, gender, by) => ({ id, given_name: id, surname: 'Test', gender, birth_date: by });
+
+// K1 marries L1 from the neighbouring family B+C; K1 is the eldest, so the
+// birth order puts the couple on the far side of its siblings and the drop
+// from B+C to L1 crosses the bar of A+S.
+const crossFamilies = {
+  persons: [PY('A', 'm', '1890'), PY('S', 'f', '1891'), PY('B', 'm', '1892'), PY('C', 'f', '1893'),
+    PY('K1', 'm', '1920'), PY('K2', 'm', '1922'), PY('K3', 'f', '1924'), PY('L1', 'f', '1921'),
+    PY('L2', 'm', '1923'), PY('Z', 'm', '1950')],
+  edges: [spouse('A', 'S'), spouse('B', 'C'), par('A', 'K1'), par('S', 'K1'), par('A', 'K2'), par('S', 'K2'),
+    par('A', 'K3'), par('S', 'K3'), par('B', 'L1'), par('C', 'L1'), par('B', 'L2'), par('C', 'L2'),
+    spouse('K1', 'L1'), par('K1', 'Z'), par('L1', 'Z')],
+};
+// K1 has four children, K2 only one, who has four: the two subtrees are wide
+// in different generations and fit into each other (tidy tree).
+const staggered = (() => {
+  const persons = [PY('A', 'm', '1900'), PY('S', 'f', '1902'), PY('K1', 'm', '1925'), PY('K2', 'm', '1927'), PY('W2', 'f', '1928'), PY('G', 'm', '1950')];
+  const edges = [spouse('A', 'S'), par('A', 'K1'), par('S', 'K1'), par('A', 'K2'), par('S', 'K2'), spouse('K2', 'W2'), par('K2', 'G'), par('W2', 'G')];
+  for (let i = 0; i < 4; i++) {
+    persons.push(PY('E' + i, 'm', '195' + i), PY('U' + i, 'm', '198' + i));
+    edges.push(par('K1', 'E' + i), par('G', 'U' + i));
+  }
+  return { persons, edges };
+})();
+// Plain copies: the nodes come from the vm realm of the harness.
+const positions = (drawn) => JSON.parse(JSON.stringify(drawn.nodes.map(n => [n.id, n.x, n.y]).sort((a, b) => (a[0] < b[0] ? -1 : 1))));
+
+test('Ausrichtung: Geschwister-Reihenfolge nach Schwerpunkt, keine Kreuzung', () => {
+  const m = measure(R.render(crossFamilies));
+  assert.deepEqual(clean(m), ZERO);
+  assert.equal(m.crossings, 0, `Kreuzungen ${m.crossings}, vorher 2`);
+});
+
+test('Ausrichtung: Kompaktierung nach Tidy-Tree macht versetzte Teilbaeume schmaler', () => {
+  const m = measure(R.render(staggered));
+  assert.deepEqual(clean(m), ZERO);
+  assert.ok(m.width <= 1100, `Breite ${m.width} px, vorher 1320 px`);
+});
+
+test('Ausrichtung: Fuzz-Seeds 1-100 zusammen unter festen Werten fuer Kreuzungen und Breite', () => {
+  let crossingsSum = 0, widthSum = 0, bad = 0;
+  for (let seed = 1; seed <= 100; seed++) {
+    const m = measure(R.render(makeTree(seed)));
+    crossingsSum += m.crossings;
+    widthSum += m.width;
+    bad += m.nodeOverlaps + m.lineOverlaps;
+  }
+  assert.equal(bad, 0, 'keine Knoten- oder Linien-Ueberlappung');
+  assert.ok(crossingsSum <= 20, `Kreuzungen ${crossingsSum}, vorher 24`);
+  assert.ok(widthSum <= 88000, `Breite ${widthSum} px, vorher 94779 px`);
+});
+
+test('Ausrichtung: zwei Laeufe auf denselben Daten ergeben identische Positionen', () => {
+  for (const tree of [crossFamilies, staggered, makeTree(42), makeTree(257)]) {
+    const first = positions(R.render(tree));
+    const second = positions(createRenderer().render(JSON.parse(JSON.stringify(tree))));
+    assert.deepEqual(second, first);
+    assert.deepEqual(positions(R.render(tree)), first);
+  }
+});
+
+test('Ausrichtung: manuell gesetzte Positionen bleiben unveraendert', () => {
+  for (const tree of [crossFamilies, staggered]) {
+    const auto = new Map(R.render(tree).nodes.map(n => [n.id, n.cx]));
+    // Drag the rightmost node further right: nothing is in its way.
+    const last = [...R.render(tree).nodes].sort((a, b) => b.cx - a.cx)[0];
+    const drawn = R.render(tree, { [last.id]: { dx: 250 } });
+    for (const n of drawn.nodes) {
+      assert.equal(n.cx, auto.get(n.id) + (n.id === last.id ? 250 : 0), `${n.id} verschoben`);
+    }
+    // The automatic part must not depend on the stored drags.
+    const again = new Map(R.render(tree, { [last.id]: { dx: 250 } }).nodes.map(n => [n.id, n.cx - (n.id === last.id ? 250 : 0)]));
+    assert.deepEqual(again, auto);
+  }
+});
