@@ -128,3 +128,17 @@ Prüfung: Die Datei docs/analyse/layout-messung.md enthält das Wort Kreuzungsbi
 Prüfmuster Kreuzungsbilanz: trifft auf die Überschrift dieser Tabelle, trifft nicht auf die Tabelle „Güte-Tabelle (Kopie der echten Daten …)“ weiter oben, die nur das Wort Kreuzungen führt.
 
 K5b (neu, Folge-Task für full-stack, nicht Teil von K5): Kreuzungen auf den echten Daten von 7 auf höchstens 3 senken. Weg: Reihenfolge der Paare in der Zeile so wählen, dass kein Kind zwischen den Kindern eines Nachbarpaars steht (Kreuzungszählung in `computeLayout()` als Zielgröße). Prüfung: `node scripts/test_layout_overlaps.js --db <Kopie>` gibt Kreuzungen: 3 oder weniger aus; die Kopie legt der Runner an, bis dahin Beleg ausstehend.
+
+## K5 Ersatzlauf (A3.T9, Stand 2026-12-25, Commit 02fd91c)
+
+Messung unverändert auf der Kopie der echten Daten (`node scripts/test_layout_overlaps.js --db <Kopie>`): Kreuzungen: 7, Breite: 4454 px, Knoten-Ueberlappungen 0, Linien-Ueberlappungen 0. Gegen den Vorher-Stand A3.T3 (3 Kreuzungen, 6190 px) ist die ursprüngliche Schwelle „Kreuzungen nachher ≤ vorher“ damit weiter **nicht** erfüllt (7 > 3). Breite und Überlappungen sind erfüllt. Die Neufassung (Kreuzungsbilanz, Linienfehler 15 → 7) steht im Abschnitt davor.
+
+Versuch zur Senkung (nur Messung, mit einem temporären Haken in `computeLayout()` nach der Schwerpunkt-Sortierung, zurückgenommen, nicht im PR): Brute-Force über alle Einzelverschiebungen in der Wurzelreihenfolge und in jeder Geschwisterliste, danach Hill-Climbing mit Bedingung „0 Überlappungen, Breite ≤ 6190 px“.
+
+| Schritt | Kreuzungen | Breite |
+|---|---|---|
+| Ausgang (02fd91c) | 7 | 4454 px |
+| beste Einzelverschiebung | 5 | 4150 px |
+| Hill-Climbing, 4 Verschiebungen | 4 | 3211 px |
+
+Weiter als 4 kommt die lokale Suche nicht. 3 oder weniger braucht eine Kreuzungszählung als Zielgröße direkt in `computeLayout()` (K5b, siehe oben) und mehr als Verschiebungen einzelner Einträge.
