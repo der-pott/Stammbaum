@@ -16,7 +16,7 @@ import { pathToSegments, collinearOverlaps, segmentsThroughNodes, crossings, lay
 const here = dirname(fileURLToPath(import.meta.url));
 
 // CSS classes of dashed (hypothetical / remote) lines; they do not count as solid.
-export const DASHED_CLASS = /hypothetical|dashed|remote|arc/;
+export const DASHED_CLASS = /hypothetical|edge-spouse-remote/;  // only classes that styles.css really dashes
 
 function rec(tag) {
   const el = {
