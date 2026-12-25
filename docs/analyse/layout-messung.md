@@ -64,3 +64,41 @@ Kreuzungen sind von 3 auf 12 gestiegen. Das ist die Kehrseite der getrennten Spu
 | Kreuzungen (nur Güte) | 233 | 359 |
 
 Der Generator ist jetzt deterministisch (`makeTree` in `scripts/layout_harness.mjs`, IDs aus dem Seed). Ein Seed liefert also immer denselben Baum.
+
+## Automatische Ausrichtung (A3.T5)
+
+Läuft beim Laden in `computeLayout()` (`public/stammbaum.js`) ohne Klick, vor den Drag-and-Drop-Verschiebungen:
+
+- Geschwister nach Schwerpunkt: Geburtsreihenfolge bleibt die Regel. Ein Geschwister, dessen Slot mit einem anderen Wurzel-Teilbaum verbunden ist (Eltern des Ehepartners, Ehe oder Eltern über Teilbäume hinweg), rückt auf die Seite, auf der dieser Teilbaum steht. Schlüssel = mittlere Richtung (-1 links, +1 rechts) in der Wurzel-Reihenfolge. Eine stabile Sortierung hält bei gleichem Schlüssel die Geburtsreihenfolge.
+- Kompaktierung nach Tidy-Tree (Reingold-Tilford, siehe `docs/recherche/layout-github.md`, Empfehlung 2): Von unten nach oben bekommt jeder Teilbaum eine Kontur (je Zeile linker und rechter Rand). Er rückt an seinen linken Nachbarn heran, bis die Konturen den Abstand halten (32 px Geschwister, 56 px Familien). Dann werden die Kinder wieder unter den Eltern zentriert. Platz für die Upstream-Paare über ihrem Kind ist Teil der Kontur.
+- Kinder, deren Eltern nur Satelliten sind, zählen als Teil des Elternteilbaums und nicht zur Wurzelreihe. Ein Knoten links vom Rand (Upstream-Paar) verschiebt den Baum nach rechts, statt abgeschnitten zu werden.
+- Deterministisch: Es gibt keinen Zufall, nur Daten und feste Gleichstand-Regeln (Geburtsjahr, x, id). Die Bewertung läuft ohne die gespeicherten Drags. Die manuellen `posOverrides` (dx) kommen danach unverändert dazu. Tests: `tests/layout_lines.test.mjs`, „Ausrichtung: …“.
+
+### Güte-Tabelle (Kopie der echten Daten, 64 Personen, Stand 2026-12-25)
+
+Aufruf: `node scripts/test_layout_overlaps.js --db $TMPDIR/copy.db` (Exit 0). „Vorher“ ist der Stand nach A3.T4 (direkt vor dieser Änderung). Der Stand A3.T3 steht zum Vergleich daneben.
+
+| Messgröße | A3.T3 | Vorher (A3.T4) | Nachher (A3.T5) |
+|---|---|---|---|
+| Knoten-Ueberlappungen | 0 | 0 | 0 |
+| Linien-Ueberlappungen | 12 | 0 | 0 |
+| Kreuzungen | 3 | 12 | 7 |
+| Breite | 6190 px | 6190 px | 4454 px |
+
+Kreuzungen vorher: 12
+Kreuzungen nachher: 7
+Breite vorher: 6190 px
+Breite nachher: 4454 px
+
+Die Höhe bleibt gleich: Es gibt dieselben Generationszeilen, also passt der Baum auf dem Telefon (390x844) weiter in der Höhe. Er wird schmaler und lässt sich weiter horizontal schieben.
+
+### Fuzz und Beispielbäume
+
+| Messgröße | Vorher (A3.T4) | Nachher (A3.T5) |
+|---|---|---|
+| Fuzz 300 Seeds mit Drag (600 Bäume): Knoten- / Linien-Ueberlappungen | 0 / 0 | 0 / 0 |
+| Fuzz 300 Seeds mit Drag: Kreuzungen | 359 | 215 |
+| Seeds 1-100 ohne Drag: Kreuzungen (Test-Schwelle ≤ 20) | 24 | 10 |
+| Seeds 1-100 ohne Drag: Breite gesamt (Test-Schwelle ≤ 88000 px) | 94779 px | 85502 px |
+| Beispiel `crossFamilies` (Einheirat aus Nachbarfamilie): Kreuzungen | 2 | 0 |
+| Beispiel `staggered` (Teilbäume in verschiedenen Generationen breit): Breite (Schwelle ≤ 1100 px) | 1320 px | 1008 px |
