@@ -1706,6 +1706,26 @@ function computeLayout() {
         if (sp.satCx.has(pid)) sp.satCx.set(pid, sp.satCx.get(pid) + dx);
       }
     }
+    // A drag must not create node overlaps: one left→right sweep per row
+    // (resolver phase 1) makes the neighbours give way, then slotPos follows
+    // the nodes so bars and spouse lines are routed from the new positions.
+    for (const row of groupRows(nodes).values()) {
+      row.sort((a, b) => a.x - b.x);
+      for (let i = 1; i < row.length; i++) {
+        const minX = row[i - 1].x + row[i - 1].w + MIN_GAP_X;
+        if (row[i].x < minX) shiftNode(row[i], minX - row[i].x);
+      }
+    }
+    for (const [anchorId, pos] of slotPos) {
+      const anchorNode = posById.get(anchorId);
+      if (!anchorNode) continue;
+      pos.slotLeftX = (pos.slotLeftX ?? pos.anchorCx) + (anchorNode.cx - pos.anchorCx);
+      pos.anchorCx = anchorNode.cx;
+      for (const [satId] of pos.satCx) {
+        const satNode = posById.get(satId);
+        if (satNode) pos.satCx.set(satId, satNode.cx);
+      }
+    }
   }
 
   // Recompute total width from new maxX
@@ -1769,6 +1789,69 @@ function fitTree(opts = {}) {
   }
   state.pz.y = topPad + (ch - topPad - bottomPad - state.layout.totalH * state.pz.k) / 2;
   renderTree();
+}
+
+// --- Edge routing helpers (pure, no DOM; tested in tests/layout_lines.test.mjs)
+// Lane assignment for the horizontal child bars of one generation gap
+// (A3.T4, causes U1-U5 in docs/analyse/layout-ist.md). Each bar is
+// {x1, x2, drops:[x of parent drop lines], kids:[x of child verticals]}.
+// Bars whose x-ranges overlap or nearly touch (pad) never share a lane, so no
+// two families draw collinear segments. Among the free lanes each bar takes
+// the one with the fewest crossings against the bars already placed (a drop of
+// the lower bar crossing the upper bar, a kid line of the upper bar crossing
+// the lower bar; equal x of those two is collinear and costs most).
+// Returns the lane index per bar (0 = topmost, the former single barY).
+function assignBarLanes(bars, { pad = 12 } = {}) {
+  const lanes = new Array(bars.length).fill(-1);
+  const order = bars.map((_, i) => i).sort((a, b) =>
+    (bars[b].x2 - bars[b].x1) - (bars[a].x2 - bars[a].x1) || bars[a].x1 - bars[b].x1);
+  const conflicts = (a, b) => a.x1 - pad < b.x2 && b.x1 - pad < a.x2;
+  const inside = (x, bar) => x > bar.x1 && x < bar.x2;
+  // Cost when `upper` lies above `lower`.
+  const cost = (upper, lower) => {
+    let c = 0;
+    for (const x of lower.drops) if (inside(x, upper)) c++;
+    for (const x of upper.kids) if (inside(x, lower)) c++;
+    for (const x of upper.kids) for (const d of lower.drops) if (Math.abs(x - d) < 1) c += 100;
+    return c;
+  };
+  for (const i of order) {
+    const bar = bars[i];
+    const placed = order.filter(j => lanes[j] >= 0 && conflicts(bar, bars[j]));
+    const taken = new Set(placed.map(j => lanes[j]));
+    const maxLane = Math.max(-1, ...placed.map(j => lanes[j])) + 1;
+    let best = -1, bestCost = Infinity;
+    for (let l = 0; l <= maxLane; l++) {
+      if (taken.has(l)) continue;
+      let c = 0;
+      for (const j of placed) c += lanes[j] < l ? cost(bars[j], bar) : cost(bar, bars[j]);
+      if (c < bestCost) { best = l; bestCost = c; }
+    }
+    lanes[i] = best;
+  }
+  return lanes;
+}
+
+// Spouse line between two nodes of one row (left.cx < right.cx; y = node top).
+// Runs from avatar edge to avatar edge. When a foreign node lies between the
+// two (possible after drag-and-drop), the line leaves both avatars at the top
+// and runs above the row instead of through the foreign avatar.
+// obstacles: [{x0, x1}] avatar extents of the other nodes in the row.
+// Returns {d, mx, my, detour}.
+function spouseRoute(left, right, obstacles = [], lane = 0, r = AVATAR_R) {
+  const y = left.y + r;
+  const xL = left.cx + r, xR = right.cx - r;
+  const blocked = obstacles.some(o => o.x1 > xL && o.x0 < xR);
+  if (!blocked) return { d: `M${xL},${y} H${xR}`, mx: (xL + xR) / 2, my: y, detour: false };
+  const top = Math.min(left.y, right.y) - 6 - 4 * Math.min(lane, 2);
+  // Leave the avatar on its rim, offset towards the partner, so the detour
+  // never shares the child line that ends on top of the avatar centre.
+  const off = 14, rim = Math.ceil(r - Math.sqrt(r * r - off * off));
+  const xa = left.cx + off, xb = right.cx - off;
+  return {
+    d: `M${xa},${left.y + rim} V${top} H${xb} V${right.y + rim}`,
+    mx: (left.cx + right.cx) / 2, my: top, detour: true,
+  };
 }
 
 function renderTree() {
@@ -1878,6 +1961,22 @@ function renderTree() {
   //    status glyph of that specific relationship.
   const { slotByAnchor, slotPos, childSlotsOfAnchor, satelliteOf } = state.layout;
   const drawnCouples = new Set();
+  // Spouse lines go edge to edge; around foreign avatars of the same row.
+  const detoursByRow = new Map();
+  function routeSpouse(a, b) {
+    const [left, right] = a.cx <= b.cx ? [a, b] : [b, a];
+    const obstacles = nodes
+      .filter(n => n !== left && n !== right && Math.abs(n.y - left.y) < 20)
+      .map(n => ({ x0: n.cx - AVATAR_R, x1: n.cx + AVATAR_R }));
+    const rowKey = Math.round(left.y);
+    const prior = (detoursByRow.get(rowKey) || []).filter(([x0, x1]) => x0 < right.cx && left.cx < x1).length;
+    const route = spouseRoute(left, right, obstacles, prior);
+    if (route.detour) {
+      if (!detoursByRow.has(rowKey)) detoursByRow.set(rowKey, []);
+      detoursByRow.get(rowKey).push([left.cx, right.cx]);
+    }
+    return route;
+  }
   function drawSpouseSegment(leftNode, rightNode, edge) {
     if (!leftNode || !rightNode || !edge) return;
     const key = edge.from_id < edge.to_id ? `${edge.from_id}|${edge.to_id}` : `${edge.to_id}|${edge.from_id}`;
@@ -1890,16 +1989,16 @@ function renderTree() {
     }
     const status = edge.status || 'married';
     const glyph = marriageGlyph(status);
-    const y = leftNode.y + AVATAR_R;
     const xL = leftNode.cx + AVATAR_R;
     const xR = rightNode.cx - AVATAR_R;
     if (xR <= xL) return;
-    const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
-    line.setAttribute('x1', xL); line.setAttribute('x2', xR);
-    line.setAttribute('y1', y);  line.setAttribute('y2', y);
+    const route = routeSpouse(leftNode, rightNode);
+    const line = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    line.setAttribute('d', route.d);
+    line.setAttribute('fill', 'none');
     line.setAttribute('class', `edge-spouse status-${status}`);
     edgeG.appendChild(line);
-    const mx = (xL + xR) / 2;
+    const mx = route.mx, y = route.my;
     if (status === 'divorced') {
       // Lift slashes above the line; label sits well below.
       drawDivorceSlashes(edgeG, mx, y, -10);
@@ -1960,10 +2059,13 @@ function renderTree() {
     const status = e.status || 'married';
     const glyph = marriageGlyph(status);
     const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-    const y1 = na.y + AVATAR_R, y2 = nb.y + AVATAR_R;
+    // Arc starts and ends on top of the avatars (not in their centre, U6) and
+    // bows above the row, so it does not run through avatars or names.
+    const y1 = na.y, y2 = nb.y;
     const mx = (na.cx + nb.cx) / 2;
-    const my = (y1 + y2) / 2 - 30;
-    path.setAttribute('d', `M${na.cx},${y1} Q${mx},${my} ${nb.cx},${y2}`);
+    const qy = Math.min(y1, y2) - 40;
+    const my = (y1 + 2 * qy + y2) / 4;  // apex of the curve, for glyph + label
+    path.setAttribute('d', `M${na.cx},${y1} Q${mx},${qy} ${nb.cx},${y2}`);
     const solid = wantedUpstreamSpouseKeys.has(key);
     path.setAttribute('class', solid ? `edge-spouse status-${status}` : `edge-spouse-remote status-${status}`);
     if (solid) path.setAttribute('fill', 'none');
@@ -2030,6 +2132,9 @@ function renderTree() {
     return edges.map(e => e.from_id);
   }
 
+  // Collect one bar per drop group; lanes are assigned per generation gap
+  // below (assignBarLanes), so every parent pair gets its own track.
+  const barJobs = [];
   for (const g of dropGroups.values()) {
     const kidsNodes = g.kids.map(id => posById.get(id)).filter(Boolean);
     if (!kidsNodes.length) continue;
@@ -2042,46 +2147,15 @@ function renderTree() {
     if (g.coparentId && slot && sPos && sPos.satCx.has(g.coparentId)) {
       parentCx = Math.round((sPos.anchorCx + sPos.satCx.get(g.coparentId)) / 2);
     }
-    const childTopY = kidsNodes[0].y;
-    // Bar sitzt unterhalb des Parent-Label-Blocks, nicht in dessen Mitte.
-    // Damit sie weder Parent-Name noch Dates fremder Nodes auf gleicher Y
-    // kreuzt. Floor + Ceiling clampen zwischen "direkt unter Label" und
-    // "knapp uebers Kind".
-    const floorY = parentY + PARENT_LABEL_H;
-    const ceilY = childTopY - CHILD_STUB;
-    const barY = Math.round(Math.max(floorY, Math.min(ceilY, floorY + 10)));
-
-    // Drop from parent-midpoint down to barY (pixel-aligned).
-    // Startet UNTER dem Namen-Block damit die vertikale Linie nicht durch
-    // das Parent-eigene Namen-/Datum-Label laeuft.
     const px = Math.round(parentCx);
-    const dropStartY = parentY + PARENT_LABEL_H;
-    if (barY > dropStartY) {
-      const drop = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-      drop.setAttribute('d', `M${px},${dropStartY} V${barY}`);
-      drop.setAttribute('class', 'edge-parent');
-      edgeG.appendChild(drop);
-    }
-
-    // Horizontal sibling bar
-    const minCx = Math.round(Math.min(px, ...kidsNodes.map(k => k.cx)));
-    const maxCx = Math.round(Math.max(px, ...kidsNodes.map(k => k.cx)));
-    if (maxCx > minCx) {
-      const bar = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-      bar.setAttribute('d', `M${minCx},${barY} H${maxCx}`);
-      bar.setAttribute('class', 'edge-parent');
-      edgeG.appendChild(bar);
-    }
-    for (const kid of kidsNodes) {
-      const vert = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-      vert.setAttribute('d', `M${Math.round(kid.cx)},${barY} V${kid.y - 2}`);
-      // Hypothetische Eltern-Edges: dashed. Wenn ALLE eingehenden parent-Edges
-      // dieses Kindes hypothetisch sind, wird die Vertikale gestrichelt.
-      const parentEdges = state.edges.filter(e => e.type === 'parent' && e.to_id === kid.id);
-      const allHypothetical = parentEdges.length > 0 && parentEdges.every(e => e.status === 'hypothetical');
-      vert.setAttribute('class', allHypothetical ? 'edge-parent hypothetical' : 'edge-parent');
-      edgeG.appendChild(vert);
-    }
+    const kidXs = kidsNodes.map(k => Math.round(k.cx));
+    barJobs.push({
+      kind: 'family', rowY: anchorNode.y, parentY, px, kidsNodes,
+      // Bar sitzt unterhalb des Parent-Label-Blocks und knapp uebers Kind.
+      dropStartY: parentY + PARENT_LABEL_H,
+      ceilY: Math.min(...kidsNodes.map(k => k.y)) - CHILD_STUB,
+      x1: Math.min(px, ...kidXs), x2: Math.max(px, ...kidXs), drops: [px], kids: kidXs,
+    });
   }
 
   // Parent edges not drawn above (satellite → own child, or cross-tree):
@@ -2128,7 +2202,7 @@ function renderTree() {
         if (pA === pB) continue;
         if (!sPos.satCx.has(pB)) continue;
         const midCx = (sPos.anchorCx + sPos.satCx.get(pB)) / 2;
-        const fromY = sPos.y + AVATAR_R * 2;
+        const fromY = sPos.y + AVATAR_R * 2 + PARENT_LABEL_H;  // below the name block (U7)
         drawRemoteArc(midCx, fromY, nb);
         consolidated = true;
         break;
@@ -2140,7 +2214,7 @@ function renderTree() {
     for (const pId of parentIds) {
       const na = posById.get(pId);
       if (!na) continue;
-      drawRemoteArc(na.cx, na.y + AVATAR_R * 2, nb);
+      drawRemoteArc(na.cx, na.y + AVATAR_R * 2 + PARENT_LABEL_H, nb);
     }
   }
 
@@ -2154,13 +2228,14 @@ function renderTree() {
     const status = spEdge?.status || 'married';
     const glyph = marriageGlyph(status);
 
-    // Spouse line between the two parents.
-    const lineY = anchorNode.y + AVATAR_R;
+    // Spouse line between the two parents, avatar edge to avatar edge (U8).
+    const route = routeSpouse(anchorNode, satNode);
     const line = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-    line.setAttribute('d', `M${anchorNode.cx},${lineY} H${satNode.cx}`);
+    line.setAttribute('d', route.d);
+    line.setAttribute('fill', 'none');
     line.setAttribute('class', `edge-spouse status-${status}`);
     edgeG.appendChild(line);
-    const mx = (anchorNode.cx + satNode.cx) / 2;
+    const mx = route.mx, lineY = route.my;
     if (status === 'divorced') {
       drawDivorceSlashes(edgeG, mx, lineY, 0);
     } else if (glyph.symbol) {
@@ -2172,15 +2247,80 @@ function renderTree() {
       edgeG.appendChild(lbl);
     }
 
-    // Solid T-drop from midpoint down to child.
+    // Solid T-drop from the couple midpoint down to the child; its
+    // horizontal part gets a lane like every family bar (U4/U5).
     const parentY = anchorNode.y + AVATAR_R * 2;
-    const childTopY = childNode.y;
-    const barY = Math.round((parentY + 18 + childTopY - 18) / 2);
-    const drop = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-    drop.setAttribute('d', `M${Math.round(mx)},${parentY + 2} V${barY} H${Math.round(childNode.cx)} V${childTopY - 2}`);
-    drop.setAttribute('class', 'edge-parent');
-    drop.setAttribute('fill', 'none');
-    edgeG.appendChild(drop);
+    const px = Math.round((anchorNode.cx + satNode.cx) / 2);
+    const cx = Math.round(childNode.cx);
+    barJobs.push({
+      kind: 'upstream', rowY: anchorNode.y, parentY, px, kidsNodes: [childNode],
+      // With a foreign node between the two (after a drag) the drop starts
+      // below the name blocks instead of between the avatars.
+      dropStartY: route.detour ? parentY + PARENT_LABEL_H : parentY + 2,
+      ceilY: childNode.y - CHILD_STUB,
+      x1: Math.min(px, cx), x2: Math.max(px, cx), drops: [px], kids: [cx],
+    });
+  }
+
+  // Lanes per generation gap: all bars below one parent row share the band
+  // between the name blocks and the child stubs, each on its own track.
+  const LANE_STEP = 10;
+  const barsByRow = new Map();
+  for (const j of barJobs) {
+    const k = Math.round(j.rowY);
+    if (!barsByRow.has(k)) barsByRow.set(k, []);
+    barsByRow.get(k).push(j);
+  }
+  for (const jobs of barsByRow.values()) {
+    const lanes = assignBarLanes(jobs);
+    const nLanes = Math.max(...lanes) + 1;
+    for (let i = 0; i < jobs.length; i++) {
+      const j = jobs[i];
+      const floorY = j.parentY + PARENT_LABEL_H;
+      const base = floorY + 10;
+      const room = Math.max(0, j.ceilY - base);
+      const step = nLanes > 1 ? Math.min(LANE_STEP, room / (nLanes - 1)) : 0;
+      const barY = Math.round(Math.max(floorY, Math.min(j.ceilY, base + lanes[i] * step)));
+      drawBar(j, barY);
+    }
+  }
+  function drawBar(j, barY) {
+    const { px, kidsNodes } = j;
+    if (j.kind === 'upstream') {
+      const kid = kidsNodes[0];
+      const drop = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      drop.setAttribute('d', `M${px},${j.dropStartY} V${barY} H${Math.round(kid.cx)} V${kid.y - 2}`);
+      drop.setAttribute('class', 'edge-parent');
+      drop.setAttribute('fill', 'none');
+      edgeG.appendChild(drop);
+      return;
+    }
+    // Drop from parent-midpoint down to barY (pixel-aligned). Startet UNTER
+    // dem Namen-Block damit die vertikale Linie nicht durch das Parent-eigene
+    // Namen-/Datum-Label laeuft.
+    if (barY > j.dropStartY) {
+      const drop = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      drop.setAttribute('d', `M${px},${j.dropStartY} V${barY}`);
+      drop.setAttribute('class', 'edge-parent');
+      edgeG.appendChild(drop);
+    }
+    // Horizontal sibling bar
+    if (j.x2 > j.x1) {
+      const bar = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      bar.setAttribute('d', `M${j.x1},${barY} H${j.x2}`);
+      bar.setAttribute('class', 'edge-parent');
+      edgeG.appendChild(bar);
+    }
+    for (const kid of kidsNodes) {
+      const vert = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      vert.setAttribute('d', `M${Math.round(kid.cx)},${barY} V${kid.y - 2}`);
+      // Hypothetische Eltern-Edges: dashed. Wenn ALLE eingehenden parent-Edges
+      // dieses Kindes hypothetisch sind, wird die Vertikale gestrichelt.
+      const parentEdges = state.edges.filter(e => e.type === 'parent' && e.to_id === kid.id);
+      const allHypothetical = parentEdges.length > 0 && parentEdges.every(e => e.status === 'hypothetical');
+      vert.setAttribute('class', allHypothetical ? 'edge-parent hypothetical' : 'edge-parent');
+      edgeG.appendChild(vert);
+    }
   }
 
   root.appendChild(edgeG);

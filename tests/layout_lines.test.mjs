@@ -83,3 +83,80 @@ test('analyzeLines: saubere Familie meldet 0, Fehlerfall zaehlt', () => {
   const r = analyzeLines(bad, nodes);
   assert.equal(r.collinear, 1);
 });
+
+// ---------------------------------------------------------------------------
+// Routing (A3.T4): the real computeLayout()/renderTree() from stammbaum.js,
+// run headless. Every case below was red before the routing fix.
+import { createRenderer, measure, makeTree } from '../scripts/layout_harness.mjs';
+
+const R = createRenderer();
+const P = (id, gender = 'm') => ({ id, given_name: id, surname: 'Test', gender });
+const spouse = (a, b, status = 'married') => ({ id: `s-${a}-${b}`, type: 'spouse', from_id: a, to_id: b, status });
+const par = (p, c) => ({ id: `p-${p}-${c}`, type: 'parent', from_id: p, to_id: c, status: null });
+const clean = (m) => ({ nodes: m.nodeOverlaps, collinear: m.collinear, through: m.throughNodes });
+const ZERO = { nodes: 0, collinear: 0, through: 0 };
+
+// Couple A+S with two shared kids, plus a third kid of A alone (U2 Flegel/Goehre).
+const halfSiblings = {
+  persons: [P('A'), P('S', 'f'), P('K1'), P('K2'), P('K3')],
+  edges: [spouse('A', 'S'), par('A', 'K1'), par('S', 'K1'), par('A', 'K2'), par('S', 'K2'), par('A', 'K3')],
+};
+// Couple A+S with three kids and a second couple B+C in the same row.
+const twoCouples = {
+  persons: [P('A'), P('S', 'f'), P('K1'), P('K2'), P('K3'), P('B'), P('C', 'f')],
+  edges: [spouse('A', 'S'), par('A', 'K1'), par('S', 'K1'), par('A', 'K2'), par('S', 'K2'),
+    par('A', 'K3'), par('S', 'K3'), spouse('B', 'C')],
+};
+
+test('assignBarLanes: ueberlappende Kinder-Schienen bekommen eigene Spuren (U1/U3)', () => {
+  const bars = [
+    { x1: 306, x2: 1374, drops: [840], kids: [306, 1030, 1374] },   // Pott
+    { x1: 502, x2: 2828, drops: [2828], kids: [502] },              // Heinicke
+    { x1: 1848, x2: 4764, drops: [4764], kids: [1848, 2100] },      // Elsner
+    { x1: 5000, x2: 5200, drops: [5100], kids: [5000, 5200] },      // frei
+  ];
+  const lanes = R.call('assignBarLanes', bars);
+  assert.equal(lanes.length, 4);
+  assert.notEqual(lanes[0], lanes[1]);
+  assert.notEqual(lanes[1], lanes[2]);
+  assert.equal(lanes[3], 0, 'freie Schiene bleibt auf der Grundspur');
+});
+
+test('assignBarLanes: Schienen, die sich nur beruehren, liegen versetzt', () => {
+  const lanes = R.call('assignBarLanes', [{ x1: 0, x2: 100, drops: [50], kids: [0, 100] }, { x1: 100, x2: 200, drops: [150], kids: [100, 200] }]);
+  assert.notEqual(lanes[0], lanes[1]);
+});
+
+test('spouseRoute: Ehelinie laeuft um einen fremden Knoten herum', () => {
+  const nodes = [node('a', 200, 100), node('fremd', 400, 100), node('b', 600, 100)];
+  const r = R.call('spouseRoute', { cx: 200, y: 100 }, { cx: 600, y: 100 }, [{ x0: 336, x1: 464 }]);
+  assert.equal(segmentsThroughNodes(pathToSegments(r.d, { id: 'ehe' }), nodes).length, 0);
+  const direct = R.call('spouseRoute', { cx: 200, y: 100 }, { cx: 384, y: 100 }, []);
+  assert.equal(direct.d, 'M236,136 H348');
+});
+
+test('Routing: Halbgeschwister-Gruppe und Paar-Gruppe ohne kollineare Schienen (U2)', () => {
+  assert.deepEqual(clean(measure(R.render(halfSiblings))), ZERO);
+});
+
+for (const seed of [1, 118, 257, 259, 280]) {
+  test(`Routing: Fuzz-Seed ${seed} ohne Linien- und Knoten-Ueberlappung (U5/U8)`, () => {
+    assert.deepEqual(clean(measure(R.render(makeTree(seed)))), ZERO);
+  });
+}
+
+test('Drag-and-Drop: Kind auf Geschwister gezogen -> keine Knoten-Ueberlappung', () => {
+  const m = measure(R.render(twoCouples, { K3: { dx: -300 } }));
+  assert.deepEqual(clean(m), ZERO);
+});
+
+test('Drag-and-Drop: Ehepartnerin hinter ein fremdes Paar gezogen -> Ehelinie umgeht die Knoten', () => {
+  const m = measure(R.render(twoCouples, { S: { dx: 600 } }));
+  assert.deepEqual(clean(m), ZERO);
+});
+
+test('Drag-and-Drop: Verschiebung bleibt erhalten', () => {
+  const before = R.render(twoCouples).nodes.find(n => n.id === 'S').cx;
+  const after = R.render(twoCouples, { S: { dx: 600 } }).nodes.find(n => n.id === 'S').cx;
+  assert.ok(after - before >= 600, `S sollte >= 600 px nach rechts gehen, ist ${after - before}`);
+});

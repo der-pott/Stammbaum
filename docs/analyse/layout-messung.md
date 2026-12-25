@@ -28,6 +28,39 @@ Definitionen: Gestrichelte Linien (hypothetisch) zählen nicht als durchgezogen.
 
 Die kollinearen Fälle sind Balken auf y=490 (Pott/Heinicke und Elsner, U1/U3), y=750 (Flegel, U2) und y=1010 (Göhre, U2). Die 8 Treffer „durch Knoten“ sind die Mitte-zu-Mitte-Ehelinien der Upstream-Paare (U8: Pott, Slatosch, Flegel und zwei weitere Paare). Das deckt sich mit der Ist-Aufnahme (4 kollinear, 3 Kreuzungen).
 
-## Nachher-Stand
+## Nachher-Stand (A3.T4, Kopie der echten Daten, 64 Personen, Stand 2026-12-25)
 
-Offen. Wird in den Folgetasks von A-003 nach der Layout-Korrektur eingetragen.
+Aufruf: `node scripts/test_layout_overlaps.js --db $TMPDIR/copy.db` (Exit 0).
+
+| Messgröße | Wert |
+|---|---|
+| Knoten-Ueberlappungen nachher | 0 |
+| Linien-Ueberlappungen nachher | 0 (0 kollinear, 0 durch Knoten) |
+| Kreuzungen nachher | 12 |
+| Breite nachher | 6190 px |
+
+Knoten-Ueberlappungen nachher: 0
+Linien-Ueberlappungen nachher: 0
+
+Was geändert wurde (`public/stammbaum.js`):
+
+- Eigene Spur je Eltern-Paar: Alle Kinder-Schienen einer Generationslücke (auch die Abwürfe der Upstream-Paare) bekommen über `assignBarLanes()` eine eigene Höhe, sobald sich ihre x-Bereiche überschneiden oder bis auf 12 px berühren. Der Abstand beträgt 10 px. Unter den freien Spuren nimmt jede Schiene die mit den wenigsten Kreuzungen. Gleiche x-Lage von Abwurf und Kinderlinie kostet am meisten (U1 bis U5).
+- Ehelinien laufen von Avatarrand zu Avatarrand, auch bei Upstream-Paaren (U8). Liegt ein fremder Knoten zwischen den Partnern, führt `spouseRoute()` die Linie über die Zeile hinweg: Sie verlässt die Avatare 14 px zum Partner hin versetzt am oberen Rand, damit sie nicht auf der Kinderlinie liegt.
+- Ehebögen zwischen zwei Ankern beginnen und enden oben am Avatar statt in seiner Mitte (U6). Remote-Elternbögen beginnen unter dem Namensblock (U7).
+- Drag-and-Drop bleibt erhalten. Nach dem Anwenden der Verschiebungen weichen die Nachbarn in der Zeile nach rechts aus, und `slotPos` folgt den Knoten. So entstehen auch nach einem Ziehen keine Knoten-Überlappungen.
+
+Messgrundlage geändert: Als „gestrichelt“ gelten jetzt nur noch die Klassen, die `styles.css` wirklich strichelt (`hypothetical`, `edge-spouse-remote`). `edge-parent-remote` ist laut CSS durchgezogen und zählt seit A3.T4 mit. Der Vorher-Stand ist mit dieser Regel nachgemessen und bleibt unverändert: 12 Linien-Überlappungen, 3 Kreuzungen.
+
+Kreuzungen sind von 3 auf 12 gestiegen. Das ist die Kehrseite der getrennten Spuren: Vorher lagen die Schienen kollinear übereinander und zählten als Überlappung, nicht als Kreuzung. Jetzt kreuzen sich die Schienen sichtbar, bleiben aber unterscheidbar. Die meisten Kreuzungen hängen an den langen Satelliten-Schienen (U3) und an den Lücken (U10). Beide sind nicht Teil dieses Tasks.
+
+## Fuzz-Lauf (A3.T4)
+
+`node scripts/fuzz_layout.js 300` prüft die Seeds 1 bis 300. Jeder Baum läuft einmal wie gelegt und einmal nach einem simulierten Ziehen eines Knotens (dx aus dem Seed, ±50 bis 300 px), also 600 Bäume mit 7144 Knoten:
+
+| Messgröße | vorher (Layout A3.T3) | nachher |
+|---|---|---|
+| Knoten-Ueberlappungen | 163 (alle nach Ziehen) | 0 |
+| Linien-Ueberlappungen | 1584 (16 kollinear, 1568 durch Knoten) | 0 |
+| Kreuzungen (nur Güte) | 233 | 359 |
+
+Der Generator ist jetzt deterministisch (`makeTree` in `scripts/layout_harness.mjs`, IDs aus dem Seed). Ein Seed liefert also immer denselben Baum.
