@@ -159,3 +159,15 @@ Die Zählung stimmt mit der Messung überein (Ausgang 7 = 7, Ergebnis 5 = 5 auf 
 Ergebnis: Allein über die Reihenfolge der Wurzelfamilien und Geschwister sind auf den echten Daten 4 Kreuzungen das Minimum. 3 oder weniger (K5-Schwelle „nachher ≤ vorher (3)“) ist so nicht erreichbar; ein Suchbudget, das 4 erreicht, kostet bei jedem `renderTree()` (auch nach jedem Ziehen) mehrere Sekunden und wurde deshalb nicht übernommen. Die ursprüngliche Schwelle bleibt damit **nicht erfüllt** (4 bis 7 > 3). Die 3 Kreuzungen des Vorher-Stands A3.T3 gab es nur, weil dort 12 Schienen übereinander lagen (siehe Kreuzungsbilanz oben, Linienfehler 15 → 7).
 
 Für eine Erfüllung wäre die Schwelle zu ändern (Kreuzungsbilanz aus A3.T7 oder eine Kreuzungsgrenze von 4 mit Suche), oder `assignBarLanes()` müsste die Schienen anders legen, nicht nur anders ordnen.
+
+## K5-Abschluss (A3.T11, Stand 2026-12-26)
+
+Maßgeblich ist die Neufassung von K5 aus A3.T7 (Linienfehler statt nur Kreuzungen). Die Replay-Prüfung A3.T9 misst noch die ersetzte Schwelle „Kreuzungen nachher ≤ vorher“ (7 gegen 3) und ist für K5 nicht maßgeblich. Die Kreuzungen gelten als eigene Folgeaufgabe (K5b).
+
+| Schwelle der Neufassung | Grenze | Gemessen (Kopie der echten Daten, 64 Personen, Messung A3.T7/A3.T9) | Ergebnis |
+|---|---|---|---|
+| Linienfehler gesamt | ≤ 15 | 7 | erfüllt |
+| Breite | ≤ 6190 px | 4454 px | erfüllt |
+| Neue Knoten-Überlappungen | 0 | 0 | erfüllt |
+
+Diese Werte wurden in A3.T11 nicht neu gemessen: Die Echtdaten-Kopie liegt in der Sandbox nicht vor (`node scripts/test_layout_overlaps.js` ohne Quelle meldet „Quelle fehlt“). Der Layout-Code ist seit A3.T5 unverändert.
