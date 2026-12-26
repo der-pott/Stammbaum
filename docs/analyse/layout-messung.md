@@ -142,3 +142,20 @@ Versuch zur Senkung (nur Messung, mit einem temporären Haken in `computeLayout(
 | Hill-Climbing, 4 Verschiebungen | 4 | 3211 px |
 
 Weiter als 4 kommt die lokale Suche nicht. 3 oder weniger braucht eine Kreuzungszählung als Zielgröße direkt in `computeLayout()` (K5b, siehe oben) und mehr als Verschiebungen einzelner Einträge.
+
+## K5 Ersatzlauf 2 (A3.T9, Stand 2026-12-26): Kreuzungszählung als Zielgröße in `computeLayout()` ausprobiert
+
+Versuch (nur Messung, am Ende zurückgenommen, nicht im PR): `computeLayout()` in einen Lauf ohne Suche und einen Wrapper geteilt. Der Wrapper zählt die Kreuzungen des fertigen Layouts selbst (Schienen und Abwürfe je Zeile mit `assignBarLanes()`, dazu die gestrichelten Fern-Ehebögen über fremden Kinder-Stummeln) und sucht mit festen Zügen (Verschiebung eines Eintrags in der Wurzelreihenfolge oder in einer Geschwisterliste, danach Hill-Climbing, danach Neustarts mit zwei festen Pseudo-Zufallszügen). Bedingung für jeden Zug: 0 Knoten-Überlappungen, Breite nicht größer als im Ausgang.
+
+Die Zählung stimmt mit der Messung überein (Ausgang 7 = 7, Ergebnis 5 = 5 auf der Kopie der echten Daten, 64 Personen).
+
+| Suchbudget (Layout-Läufe) | Kreuzungen | Breite | Laufzeit `test_layout_overlaps.js` |
+|---|---|---|---|
+| 0 (Stand 33f7c86) | 7 | 4454 px | unter 1 s |
+| 600 | 5 | 3861 px | 1 s |
+| 8000 | 4 | 3211 px | 7 s |
+| 20000 mit 40 Neustarts | 4 | 3199 px | 90 s |
+
+Ergebnis: Allein über die Reihenfolge der Wurzelfamilien und Geschwister sind auf den echten Daten 4 Kreuzungen das Minimum. 3 oder weniger (K5-Schwelle „nachher ≤ vorher (3)“) ist so nicht erreichbar; ein Suchbudget, das 4 erreicht, kostet bei jedem `renderTree()` (auch nach jedem Ziehen) mehrere Sekunden und wurde deshalb nicht übernommen. Die ursprüngliche Schwelle bleibt damit **nicht erfüllt** (4 bis 7 > 3). Die 3 Kreuzungen des Vorher-Stands A3.T3 gab es nur, weil dort 12 Schienen übereinander lagen (siehe Kreuzungsbilanz oben, Linienfehler 15 → 7).
+
+Für eine Erfüllung wäre die Schwelle zu ändern (Kreuzungsbilanz aus A3.T7 oder eine Kreuzungsgrenze von 4 mit Suche), oder `assignBarLanes()` müsste die Schienen anders legen, nicht nur anders ordnen.
