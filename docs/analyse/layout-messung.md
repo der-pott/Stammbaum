@@ -218,4 +218,4 @@ Aufruf: `NODE_PATH=$(npm root -g) node scripts/screenshot_layout.cjs` (Exit 0).
 
 Bilder: `docs/analyse/bilder/baum-390x844.png`, `docs/analyse/bilder/baum-1440x900.png` (Ansicht seitlich auf die Baummitte gestellt).
 
-`deploy/served-from-checkout` sagt platform-cos, dass `public/` direkt aus dem Server-Checkout ausgeliefert wird; ein Stand gilt damit als ausgerollt, sobald der Checkout ihn hat (platform-cos PR 1058).
+`deploy/served-from-checkout` sagt platform-cos, dass `public/` direkt aus dem Server-Checkout ausgeliefert wird; ein Stand gilt damit als ausgerollt, sobald der Checkout ihn hat (platform-cos PR 1059).
