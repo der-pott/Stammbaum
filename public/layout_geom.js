@@ -123,6 +123,22 @@ export function segmentsThroughNodes(segs, nodes, avatarR = AVATAR_R) {
   return out;
 }
 
+export const GLYPH_R = 9;             // half the size of a heart on a marriage line
+
+/** Marriage glyphs (hearts, status marks; {x, y} = centre) that sit on a node's avatar or label. [{glyph, node}] */
+export function glyphsOnNodes(glyphs, nodes, avatarR = AVATAR_R, glyphR = GLYPH_R) {
+  const out = [];
+  for (const g of glyphs) {
+    for (const node of nodes) {
+      const { circle, rect } = nodeShapes(node, avatarR);
+      const onAvatar = Math.hypot(g.x - circle.cx, g.y - circle.cy) < circle.r + glyphR;
+      const onLabel = g.x > rect.x0 - glyphR && g.x < rect.x1 + glyphR && g.y > rect.y0 - glyphR && g.y < rect.y1 + glyphR;
+      if (onAvatar || onLabel) out.push({ glyph: g, node });
+    }
+  }
+  return out;
+}
+
 /** Proper crossings (interior of both segments) of different lines. */
 export function crossings(segs) {
   const out = [];

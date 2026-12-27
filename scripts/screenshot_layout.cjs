@@ -9,7 +9,10 @@
 // Needs Playwright (not a dependency of this repo): NODE_PATH=$(npm root -g).
 // Exit 0 when at 390x844 the fitted tree lies inside the canvas in height and
 // can be moved sideways, and at 390x844 and 1440x900 no solid lines overlap
-// or cross; 1 otherwise.
+// or cross and no heart sits on a person; 1 otherwise. Each size is drawn
+// three times: in a fresh browser, in a browser that still holds manual
+// positions of the former format, and after people were dragged and
+// "Auto-Ausrichten" was pressed.
 const fs = require('fs');
 const path = require('path');
 const { chromium } = require('playwright');
@@ -23,11 +26,42 @@ const out = opt('--out', path.join(root, 'docs', 'analyse', 'bilder'));
 const mime = { '.html': 'text/html', '.js': 'application/javascript', '.css': 'text/css', '.svg': 'image/svg+xml' };
 const VIEWPORTS = [[390, 844], [1440, 900]];
 
+// Lines, crossings and hearts of the tree as the browser has drawn it.
+const drawing = async () => {
+  const geom = await import('/layout_geom.js');
+  const segs = [];
+  const glyphs = [];
+  let n = 0;
+  for (const el of document.querySelectorAll('#tree g.edges > *')) {
+    const cls = el.getAttribute('class') || '';
+    const meta = { id: 'L' + n++, dashed: /hypothetical|edge-spouse-remote/.test(cls) };
+    if (el.tagName === 'path' && el.getAttribute('d')) segs.push(...geom.pathToSegments(el.getAttribute('d'), meta).map(s => ({ ...s, cls })));
+    if (el.tagName === 'line') segs.push({ x1: +el.getAttribute('x1'), y1: +el.getAttribute('y1'), x2: +el.getAttribute('x2'), y2: +el.getAttribute('y2'), cls, ...meta });
+    if (el.tagName === 'text' && /edge-glyph/.test(cls)) glyphs.push({ x: +el.getAttribute('x'), y: +el.getAttribute('y') });
+  }
+  const solid = (s) => !s.dashed && !/edge-slash/.test(s.cls);
+  return {
+    nodeOverlaps: (state.layout.overlaps || []).length,
+    lineOverlaps: geom.collinearOverlaps(segs).length + geom.segmentsThroughNodes(segs, state.layout.nodes).length,
+    solidCrossings: geom.crossings(segs).filter(c => solid(c.a) && solid(c.b)).length,
+    glyphsOnNodes: geom.glyphsOnNodes(glyphs, state.layout.nodes).length,
+    glyphs: glyphs.length,
+  };
+};
+const clean = (d) => d.nodeOverlaps === 0 && d.lineOverlaps === 0 && d.solidCrossings === 0 && d.glyphsOnNodes === 0 && d.glyphs > 0;
+
 (async () => {
   const browser = await chromium.launch();
   let failed = 0;
   for (const [width, height] of VIEWPORTS) {
     const ctx = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 2, hasTouch: width < 600, isMobile: width < 600 });
+    // A browser that used the site before: manual positions in the former
+    // format, made on a former layout. They must not reach the drawing.
+    await ctx.addInitScript((ids) => {
+      const old = {};
+      ids.forEach((id, i) => { old[id] = { dx: (i % 2 ? 1 : -1) * (200 + 150 * (i % 5)) }; });
+      localStorage.setItem('sb-pos-overrides', JSON.stringify(old));
+    }, JSON.parse(tree).persons.filter((_, i) => i % 4 === 0).map(p => p.id));
     const page = await ctx.newPage();
     const errors = [];
     page.on('pageerror', e => errors.push(String(e)));
@@ -57,25 +91,33 @@ const VIEWPORTS = [[390, 844], [1440, 900]];
       state.pz.x -= 120; renderTree();
       const moved = Math.min(...[...document.querySelectorAll('#tree g.node')].map(g => g.getBoundingClientRect().left));
       state.pz.x = before; renderTree();
-      const segs = [];
-      let n = 0;
-      for (const el of document.querySelectorAll('#tree g.edges > *')) {
-        const cls = el.getAttribute('class') || '';
-        const meta = { id: 'L' + n++, dashed: /hypothetical|edge-spouse-remote/.test(cls) };
-        if (el.tagName === 'path' && el.getAttribute('d')) segs.push(...geom.pathToSegments(el.getAttribute('d'), meta).map(s => ({ ...s, cls })));
-      }
-      const solid = (s) => !s.dashed && !/edge-slash/.test(s.cls);
       return {
         nodes: boxes.length, canvasTop: Math.round(canvas.top), canvasBottom: Math.round(canvas.bottom),
         treeTop: Math.round(top), treeBottom: Math.round(bottom), treeWidth: Math.round(right - left), canvasWidth: Math.round(canvas.width),
         movedBy: Math.round(left - moved), zoom: Number(state.pz.k.toFixed(3)),
-        lineOverlaps: geom.collinearOverlaps(segs).length + geom.segmentsThroughNodes(segs, state.layout.nodes).length,
-        solidCrossings: geom.crossings(segs).filter(c => solid(c.a) && solid(c.b)).length,
       };
     });
+    m.formerPositions = await page.evaluate(drawing);
+    // People dragged by hand on this layout, kept over a reload ...
+    await page.evaluate(() => {
+      state.layout.nodes.filter((_, i) => i % 4 === 0).forEach((nd, i) => { state.posOverrides[nd.id] = { dx: (i % 2 ? 1 : -1) * (200 + 150 * (i % 5)) }; });
+      savePosOverrides();
+    });
+    await page.reload();
+    await page.waitForSelector('#tree g.node');
+    const dragged = await page.evaluate(() => Object.keys(state.posOverrides).length);
+    // ... then "Auto-Ausrichten", and its way back.
+    await page.click('#btn-auto-align');
+    await page.waitForSelector('.toast-action');
+    m.afterAutoAlign = await page.evaluate(drawing);
+    await page.click('.toast-action');
+    const restored = await page.evaluate(() => Object.keys(state.posOverrides).length);
+    await page.click('#btn-auto-align');
+    await page.waitForTimeout(400);
+    m.buttons = dragged > 0 && restored === dragged && await page.evaluate(() => Object.keys(state.posOverrides).length) === 0;
     // K6: on the phone the tree fits in height and moves sideways; at both sizes no line overlap.
     const phone = width < 600;
-    const ok = m.nodes > 0 && !errors.length && m.lineOverlaps === 0 && m.solidCrossings === 0
+    const ok = m.nodes > 0 && !errors.length && clean(m.formerPositions) && clean(m.afterAutoAlign) && m.buttons
       && (!phone || (m.treeTop >= m.canvasTop && m.treeBottom <= m.canvasBottom && m.movedBy > 0));
     if (!ok) failed++;
     // Picture: view moved sideways to the middle of the tree (height untouched).

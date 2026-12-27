@@ -91,14 +91,21 @@ export function createRenderer({ quiet = true } = {}) {
     sandbox.__ov = JSON.parse(JSON.stringify(posOverrides || {}));
     // The module's own `const state` shadows sandbox.state; set the data on it.
     vm.runInContext('state.persons = __persons; state.edges = __edges; state.posOverrides = __ov; state.selected = null;', ctx);
+    return redraw();
+  }
+
+  /** Draw again from the state as it is (after a call() that changed it). */
+  function redraw() {
     vm.runInContext('renderTree()', ctx);
     const layout = vm.runInContext('state.layout', ctx);
-    if (!layout) return { nodes: [], overlaps: [], segs: [], layout: null };
+    if (!layout) return { nodes: [], overlaps: [], segs: [], glyphs: [], layout: null };
     const edgeG = findEdgeGroup(svgRoot);
     const segs = [];
+    const glyphs = [];  // hearts and status marks on marriage lines
     let lineNo = 0;
     for (const el of edgeG ? edgeG.children : []) {
       const cls = el.attrs.class || '';
+      if (el.tag === 'text' && /edge-glyph/.test(cls)) glyphs.push({ x: parseFloat(el.attrs.x), y: parseFloat(el.attrs.y), cls });
       const meta = { id: `L${lineNo++}`, cls, dashed: DASHED_CLASS.test(cls) || /stroke-dasharray/.test(el.attrs.style || '') || !!el.attrs['stroke-dasharray'] };
       if (el.tag === 'line') {
         const [x1, y1, x2, y2] = ['x1', 'y1', 'x2', 'y2'].map(k => parseFloat(el.attrs[k]));
@@ -107,7 +114,7 @@ export function createRenderer({ quiet = true } = {}) {
         segs.push(...pathToSegments(el.attrs.d, meta).map(s => ({ ...s, cls })));
       }
     }
-    return { nodes: layout.nodes, overlaps: layout.overlaps || [], segs, layout };
+    return { nodes: layout.nodes, overlaps: layout.overlaps || [], segs, glyphs, layout };
   }
 
   /** Run a pure top-level function of stammbaum.js inside the sandbox. */
@@ -116,7 +123,7 @@ export function createRenderer({ quiet = true } = {}) {
     return JSON.parse(JSON.stringify(vm.runInContext(`${fnName}(...__args)`, ctx)));
   }
 
-  return { render, call };
+  return { render, redraw, call };
 }
 
 /** Measure one rendered tree. */
