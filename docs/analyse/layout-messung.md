@@ -171,3 +171,51 @@ Maßgeblich ist die Neufassung von K5 aus A3.T7 (Linienfehler statt nur Kreuzung
 | Neue Knoten-Überlappungen | 0 | 0 | erfüllt |
 
 Diese Werte wurden in A3.T11 nicht neu gemessen: Die Echtdaten-Kopie liegt in der Sandbox nicht vor (`node scripts/test_layout_overlaps.js` ohne Quelle meldet „Quelle fehlt“). Der Layout-Code ist seit A3.T5 unverändert.
+
+## Durchgezogene Linien ohne Kreuzung (Vorgabe Max 27.12.2026, Stand 2026-12-27)
+
+Vorgabe: „Ich will bei solid Lines eigentlich gar keine Fehler. Es gibt keinen Grund, warum sich solid Lines überschneiden sollten.“ Die Schwelle „Linienfehler ≤ 15“ aus der Neufassung gilt damit nicht mehr; Ziel für durchgezogene Linien ist 0.
+
+Messung auf einer Kopie der echten Daten (64 Personen), Aufruf `node scripts/test_layout_overlaps.js --db <Kopie>`:
+
+| Messgröße | Vorher (7940cf1) | Nachher |
+|---|---|---|
+| Kreuzungen durchgezogen gegen durchgezogen | 7 | 0 |
+| Kreuzungen mit einer gestrichelten Linie | 0 | 4 |
+| Knoten-Überlappungen | 0 | 0 |
+| Linien-Überlappungen | 0 | 0 |
+| Breite | 4454 px | 3672 px |
+
+Alle 7 alten Kreuzungen waren Eltern-Kind-Linien über der Schiene einer anderen Familie. Ursachen im Code:
+
+1. `hasOverlap()` verglich mit `<` statt `<=`: Ein Schwiegerelternpaar, das nicht über sein Kind passte, fand direkt daneben nie Platz und landete am Zeilenende.
+2. Eine Kante zu einer gelöschten Person zählte als dritter Elternteil; das Paar stand deshalb nicht über seinem Kind.
+3. Ein Kind, dessen einziger Elternteil als Ehepartner im Slot des anderen steht, hing an der Linie des Paares statt unter seinem Elternteil.
+4. `assignBarLanes()` konnte eine Schiene nie über eine schon gelegte setzen.
+5. Die Seite eines Ehepartners hing nur vom Status der Ehe ab, die Reihenfolge der Kinder nicht von der Lage ihrer Eltern.
+
+Lösung: feste Regeln (Punkte 1 bis 4, Kinder in der Reihenfolge der Linien ihrer Eltern, Paar-Anker bei dem Partner mit eigener Geschwisterzeile) und danach eine begrenzte Suche über die Reihenfolge der Familien, der Geschwister und die Seite der Ehepartner (`searchLayoutOrder()`, höchstens 400 Layouts, fester Ablauf ohne Zufall). Auf den echten Daten braucht sie 120 Layouts, im Browser (Chromium, Server) etwa 0,2 s. Das Ergebnis wird je Datenstand gemerkt, danach kostet ein Neuzeichnen oder Ziehen nichts.
+
+Die 4 übrigen Kreuzungen liegen alle auf einem gestrichelten Ehebogen (kinderlose zweite Ehe). Die Ehefrau hat zwei Ehemänner, deren Eltern beide im Baum stehen, und eigene Geschwister: Neben beiden Männern und neben den Geschwistern kann sie nicht stehen, ohne dass eine durchgezogene Linie kreuzt. Der Bogen kreuzt drei gestrichelte und eine durchgezogene Kindlinie.
+
+Fuzz, Seeds 1 bis 300: Kreuzungen von Eltern-Kind-Linien 12 → 0, Kreuzungen gesamt 84 → 74, Breite unverändert, 0 Überlappungen.
+
+Test: `tests/layout_crossings.test.mjs` mit `tests/fixtures/verflochtene-familien.json` (Struktur des echten Baums ohne Namen und Daten).
+
+## K6: Telefon-Bild aus dem Testlauf (Stand 2026-12-27)
+
+Die Factory hat keine PIN für die Live-Seite und bekommt keine. Ein Screenshot von `https://stammbaum.p-m-pott.de/` zeigt deshalb nur die Anmeldemaske. Belegt wird stattdessen die Darstellung: Der Browser lädt `public/` von der Platte und bekommt die anonymisierte Baumstruktur (`tests/fixtures/verflochtene-familien.json`, 64 Personen, 6 Generationen) statt der API. Das belegt, wie der Baum gezeichnet wird, nicht die angemeldete Live-Seite mit den echten Daten.
+
+Aufruf: `NODE_PATH=$(npm root -g) node scripts/screenshot_layout.cjs` (Exit 0).
+
+| Messgröße | 390x844 | 1440x900 |
+|---|---|---|
+| Knoten gezeichnet | 64 | 64 |
+| Baum nach „Einpassen“ in der Höhe | 129 bis 698 px, Fläche 56 bis 844 px: passt | 50 bis 969 px, Fläche 64 bis 900 px: passt nicht ganz, senkrecht schiebbar |
+| Seitlich schiebbar | ja (120 px verschoben, Baum folgt) | ja |
+| Linien-Überlappungen | 0 | 0 |
+| Kreuzungen durchgezogener Linien | 0 | 0 |
+
+Bilder: `docs/analyse/bilder/baum-390x844.png`, `docs/analyse/bilder/baum-1440x900.png` (Ansicht seitlich auf die Baummitte gestellt).
+
+`deploy/served-from-checkout` sagt platform-cos, dass `public/` direkt aus dem Server-Checkout ausgeliefert wird; ein Stand gilt damit als ausgerollt, sobald der Checkout ihn hat (platform-cos PR 1059).
