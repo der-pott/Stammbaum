@@ -201,3 +201,21 @@ Die 4 übrigen Kreuzungen liegen alle auf einem gestrichelten Ehebogen (kinderlo
 Fuzz, Seeds 1 bis 300: Kreuzungen von Eltern-Kind-Linien 12 → 0, Kreuzungen gesamt 84 → 74, Breite unverändert, 0 Überlappungen.
 
 Test: `tests/layout_crossings.test.mjs` mit `tests/fixtures/verflochtene-familien.json` (Struktur des echten Baums ohne Namen und Daten).
+
+## K6: Telefon-Bild aus dem Testlauf (Stand 2026-12-27)
+
+Die Factory hat keine PIN für die Live-Seite und bekommt keine. Ein Screenshot von `https://stammbaum.p-m-pott.de/` zeigt deshalb nur die Anmeldemaske. Belegt wird stattdessen die Darstellung: Der Browser lädt `public/` von der Platte und bekommt die anonymisierte Baumstruktur (`tests/fixtures/verflochtene-familien.json`, 64 Personen, 6 Generationen) statt der API. Das belegt, wie der Baum gezeichnet wird, nicht die angemeldete Live-Seite mit den echten Daten.
+
+Aufruf: `NODE_PATH=$(npm root -g) node scripts/screenshot_layout.cjs` (Exit 0).
+
+| Messgröße | 390x844 | 1440x900 |
+|---|---|---|
+| Knoten gezeichnet | 64 | 64 |
+| Baum nach „Einpassen“ in der Höhe | 129 bis 698 px, Fläche 56 bis 844 px: passt | 50 bis 969 px, Fläche 64 bis 900 px: passt nicht ganz, senkrecht schiebbar |
+| Seitlich schiebbar | ja (120 px verschoben, Baum folgt) | ja |
+| Linien-Überlappungen | 0 | 0 |
+| Kreuzungen durchgezogener Linien | 0 | 0 |
+
+Bilder: `docs/analyse/bilder/baum-390x844.png`, `docs/analyse/bilder/baum-1440x900.png` (Ansicht seitlich auf die Baummitte gestellt).
+
+`deploy/served-from-checkout` sagt platform-cos, dass `public/` direkt aus dem Server-Checkout ausgeliefert wird; ein Stand gilt damit als ausgerollt, sobald der Checkout ihn hat (platform-cos PR 1058).

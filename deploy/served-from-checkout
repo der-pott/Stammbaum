@@ -1,0 +1,4 @@
+# Read by platform-cos (task_runner._deploy_sha_projekt): the server checkout itself is the delivery.
+# nginx (compose.yaml, stammbaum-web) serves these paths straight from /srv/projects/stammbaum.
+# api/ is NOT covered: it needs a container rebuild (scripts/deploy.sh --api).
+public/
