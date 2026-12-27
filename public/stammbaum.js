@@ -630,7 +630,243 @@ function labelWidthOf(person) {
 //
 // A regression test in `scripts/test_layout_overlaps.js` loads the live tree
 // and asserts invariant 1 holds for the real data.
+// Order search (Max 27.12.2026: solid lines never cross).
+//
+// computeLayoutCore() places the tree for one ORDER: the sequence of the root
+// families, of the siblings below one couple, the side a spouse stands on and
+// which partner of a couple anchors the slot. Its defaults (birth order,
+// current partner on the right) are kept wherever they give no crossing.
+// When the default order makes parent lines cross, computeLayout() tries
+// single changes of exactly the families involved and keeps the one that
+// removes most crossings, until none is left or LAYOUT_SEARCH_BUDGET layouts
+// were tried. Fixed sequence of candidates, no randomness: the same data give
+// the same tree. The result is remembered per data state (in memory and in
+// localStorage), so a redraw or a drag never searches again.
+const LAYOUT_SEARCH_BUDGET = 400;
+const LAYOUT_ORDER_KEY = 'sb-layout-order-v1';
+const layoutSearch = { sig: null, tw: null, evals: 0, searches: 0 };
+
+function layoutSearchStats() {
+  return { evals: layoutSearch.evals, searches: layoutSearch.searches, budget: LAYOUT_SEARCH_BUDGET };
+}
+
+// Everything the order and the node widths depend on.
+function layoutSignature() {
+  const ps = state.persons.map(p => [p.id, p.given_name, p.surname, p.birth_name, p.nicknames, p.birth_date, p.death_date].join('~'));
+  const es = state.edges.map(e => [e.type, e.from_id, e.to_id, e.status, e.since].join('~'));
+  const text = ps.join('|') + '#' + es.join('|');
+  let h = 5381;
+  for (let i = 0; i < text.length; i++) h = ((h << 5) + h + text.charCodeAt(i)) | 0;
+  return `${state.persons.length}.${state.edges.length}.${text.length}.${h}`;
+}
+
 function computeLayout() {
+  if (!state.persons.length) return null;
+  const sig = layoutSignature();
+  if (layoutSearch.sig !== sig) {
+    let tw = null;
+    try {
+      const saved = JSON.parse(localStorage.getItem(LAYOUT_ORDER_KEY) || 'null');
+      if (saved && saved.sig === sig) tw = saved.tw;
+    } catch (e) {}
+    if (!tw) {
+      tw = searchLayoutOrder();
+      try { localStorage.setItem(LAYOUT_ORDER_KEY, JSON.stringify({ sig, tw })); } catch (e) {}
+    }
+    layoutSearch.sig = sig;
+    layoutSearch.tw = tw;
+  }
+  return computeLayoutCore(layoutSearch.tw);
+}
+
+// Crossings of the parent lines of one layout: horizontal bar against the
+// vertical trunk or child drop of another family. A crossing with a dashed
+// (hypothetical) drop is counted separately.
+function barCrossings(jobs) {
+  const hs = [], vs = [];
+  jobs.forEach((j, i) => {
+    const y = j.barY;
+    if (j.kind === 'upstream') {
+      const kx = Math.round(j.kidsNodes[0].cx);
+      vs.push({ i, x: j.px, y1: j.dropStartY, y2: y, dashed: false });
+      hs.push({ i, y, x1: Math.min(j.px, kx), x2: Math.max(j.px, kx) });
+      vs.push({ i, x: kx, y1: y, y2: j.kidsNodes[0].y - 2, dashed: false });
+      return;
+    }
+    if (y > j.dropStartY) vs.push({ i, x: j.px, y1: j.dropStartY, y2: y, dashed: false });
+    if (j.x2 > j.x1) hs.push({ i, y, x1: j.x1, x2: j.x2 });
+    for (const kid of j.kidsNodes) vs.push({ i, x: Math.round(kid.cx), y1: y, y2: kid.y - 2, dashed: j.dashedKids.has(kid.id) });
+  });
+  let solid = 0, dashed = 0;
+  const pairs = [];
+  for (const h of hs) {
+    for (const v of vs) {
+      if (h.i === v.i) continue;
+      if (v.x > h.x1 && v.x < h.x2 && h.y > v.y1 && h.y < v.y2) {
+        if (v.dashed) dashed++; else solid++;
+        pairs.push([h.i, v.i]);
+      }
+    }
+  }
+  return { solid, dashed, pairs };
+}
+
+function searchLayoutOrder() {
+  const memo = {};
+  const score = (tw) => {
+    const L = computeLayoutCore(tw, true, memo);
+    if (!L) return null;
+    const jobs = familyBarJobs(L).jobs;
+    const c = barCrossings(jobs);
+    return { tw, L, jobs, pairs: c.pairs, key: [L.overlaps.length, c.solid, c.dashed], width: L.totalW };
+  };
+  const less = (a, b) => {  // a strictly better than b
+    for (let i = 0; i < 3; i++) if (a.key[i] !== b.key[i]) return a.key[i] < b.key[i];
+    return false;
+  };
+  const sameKey = (a, b) => a.key.join() === b.key.join();
+  let cur = score({});
+  // The search runs for crossings of solid lines only. A crossing with a
+  // dashed (hypothetical) drop decides between orders that are equal otherwise.
+  const open = (r) => r.key[0] + r.key[1] > 0;
+  if (!cur || !open(cur)) return {};
+  layoutSearch.searches++;
+  const budgetAll = layoutSearch.evals + LAYOUT_SEARCH_BUDGET;
+  const budgetEnd = budgetAll - 40;  // the rest is for the way back to the defaults
+  const moved = (list, id, to) => {
+    const out = list.filter(x => x !== id);
+    out.splice(to, 0, id);
+    return out;
+  };
+  const apply = (base, m) => {
+    const L = base.L, tw = base.tw;
+    const n = {
+      roots: [...(tw.roots || L.rootAnchors)], kids: { ...(tw.kids || {}) },
+      satFlip: { ...(tw.satFlip || {}) }, anchorSwap: { ...(tw.anchorSwap || {}) },
+    };
+    if (m.t === 'flip') { if (n.satFlip[m.id]) delete n.satFlip[m.id]; else n.satFlip[m.id] = true; }
+    else if (m.t === 'swap') { if (n.anchorSwap[m.key]) delete n.anchorSwap[m.key]; else n.anchorSwap[m.key] = true; }
+    else if (m.t === 'root') n.roots = moved(n.roots, m.id, m.to);
+    else if (m.t === 'kid') n.kids[m.a] = moved([...L.childSlotsOfAnchor.get(m.a)], m.id, m.to);
+    return n;
+  };
+  // Single changes around the families whose lines cross.
+  const candidates = (base) => {
+    const L = base.L;
+    const parentSlotOf = new Map();
+    for (const [a, ks] of L.childSlotsOfAnchor) for (const k of ks) if (!parentSlotOf.has(k)) parentSlotOf.set(k, a);
+    const slotOf = (id) => (L.slotByAnchor.has(id) ? id : L.satelliteOf.get(id));
+    const direct = new Set(), chain = new Set();
+    for (const pair of base.pairs) {
+      for (const i of pair) {
+        for (const id of base.jobs[i].persons) {
+          let s = slotOf(id);
+          if (s) direct.add(s);
+          for (let guard = 0; s && !chain.has(s) && guard < 50; guard++) { chain.add(s); s = parentSlotOf.get(s); }
+        }
+      }
+    }
+    const out = [], far = [], seen = new Set();
+    const add = (m, list = out) => { const k = JSON.stringify(m); if (!seen.has(k)) { seen.add(k); list.push(m); } };
+    const rootsInvolved = L.rootAnchors.filter(r => chain.has(r));
+    for (const s of chain) {
+      const slot = L.slotByAnchor.get(s);
+      if (!slot) continue;
+      for (const sat of slot.satellites) add({ t: 'flip', id: sat });
+      if (direct.has(s)) {
+        for (const sat of slot.satellites) {
+          if ((L.parentOf.get(sat) || []).length) add({ t: 'swap', key: s < sat ? `${s}|${sat}` : `${sat}|${s}` });
+        }
+      }
+      const pa = parentSlotOf.get(s);
+      if (pa) {
+        const list = L.childSlotsOfAnchor.get(pa);
+        for (let j = 0; j < list.length; j++) if (list[j] !== s) add({ t: 'kid', a: pa, id: s, to: j });
+      } else {
+        // A root family moves next to another family of the crossing first;
+        // every other place in the row only when nothing near helps.
+        const roots = L.rootAnchors, at = roots.indexOf(s);
+        const near = new Set();
+        for (const r of rootsInvolved) {
+          if (r === s) continue;
+          const j = roots.indexOf(r);
+          near.add(j < at ? j : j - 1);
+          near.add(j < at ? j + 1 : j);
+        }
+        for (let j = 0; j < roots.length; j++) if (j !== at) add({ t: 'root', id: s, to: j }, near.has(j) ? out : far);
+      }
+    }
+    return { near: out, far };
+  };
+  // Step 1, rounds: try every single change around the crossing families
+  // (near ones first), keep the one that removes most crossings.
+  const better = (a, b) => less(a, b) || (sameKey(a, b) && a.width < b.width);
+  const start = cur;
+  for (let round = 0; round < 40 && open(cur) && layoutSearch.evals < budgetEnd; round++) {
+    const tried = [];
+    const cands = candidates(cur);
+    for (const tier of [cands.near, cands.far]) {
+      for (const m of tier) {
+        if (layoutSearch.evals >= budgetEnd) break;
+        layoutSearch.evals++;
+        const r = score(apply(cur, m));
+        if (r) tried.push(r);
+      }
+      if (tried.some(r => less(r, cur))) break;
+    }
+    tried.sort((a, b) => (better(a, b) ? -1 : better(b, a) ? 1 : 0));
+    if (!tried.length || !less(tried[0], cur)) break;
+    cur = tried[0];
+  }
+  // Step 2, walk: when no single change helps any more, change one thing at
+  // a time and keep it if the count does not rise (most orders that differ
+  // in one place are equally good; a second change then removes the
+  // crossing). The picks come from a fixed-seed generator: same data, same
+  // walk, same tree.
+  let seed = 1;
+  const pick = (n) => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return Math.floor(seed / 4294967296 * n); };
+  let best = cur;
+  while (open(best) && layoutSearch.evals < budgetEnd) {
+    const c = candidates(cur);
+    const list = c.far.length && (!c.near.length || pick(5) === 0) ? c.far : c.near;
+    if (!list.length) break;
+    layoutSearch.evals++;
+    const r = score(apply(cur, list[pick(list.length)]));
+    if (!r || less(cur, r)) continue;
+    cur = r;
+    if (less(cur, best)) best = cur;
+  }
+  cur = best;
+  // Back to the defaults wherever that costs nothing: undo every single
+  // change the walk made if the lines stay as free of crossings without it.
+  const undo = (tw) => {
+    const out = [];
+    for (const id of Object.keys(tw.satFlip || {})) out.push(() => { const n = { ...tw, satFlip: { ...tw.satFlip } }; delete n.satFlip[id]; return n; });
+    for (const k of Object.keys(tw.anchorSwap || {})) out.push(() => { const n = { ...tw, anchorSwap: { ...tw.anchorSwap } }; delete n.anchorSwap[k]; return n; });
+    for (const a of Object.keys(tw.kids || {})) out.push(() => { const n = { ...tw, kids: { ...tw.kids } }; delete n.kids[a]; return n; });
+    return out;
+  };
+  if (less(cur, start)) {
+    for (let again = true; again;) {
+      again = false;
+      for (const make of undo(cur.tw)) {
+        if (layoutSearch.evals >= budgetAll) break;
+        layoutSearch.evals++;
+        const r = score(make());
+        if (r && !less(cur, r)) { cur = r; again = true; break; }
+      }
+    }
+  } else {
+    cur = start;
+  }
+  const t = cur.tw;
+  return { roots: t.roots, kids: t.kids, satFlip: t.satFlip, anchorSwap: t.anchorSwap };
+}
+
+// tw: order chosen by the search ({} = defaults). plain: without the stored
+// drags. memo: results that do not depend on the order (generations, label
+// widths), shared between the layouts of one search.
+function computeLayoutCore(tw = {}, plain = false, memo = {}) {
   if (!state.persons.length) return null;
 
   // Build directed relationship maps.
@@ -644,6 +880,9 @@ function computeLayout() {
     spouseOf.set(p.id, new Set());
   }
   for (const e of state.edges) {
+    // An edge to a person who is not in the tree (deleted) is no relation:
+    // a phantom third parent kept a couple from standing above its child.
+    if (!parentOf.has(e.from_id) || !parentOf.has(e.to_id)) continue;
     if (e.type === 'parent') {
       parentOf.get(e.to_id)?.push(e.from_id);
       childOf.get(e.from_id)?.push(e.to_id);
@@ -688,11 +927,13 @@ function computeLayout() {
   const personById = new Map(state.persons.map(p => [p.id, p]));
 
   // --- generation assignment (depth from oldest ancestor) --------------
-  const gen = new Map();
+  const gen = memo.gen || new Map();
+  const genKnown = !!memo.gen;
+  memo.gen = gen;
   for (const p of state.persons) {
-    if (!parentOf.get(p.id).length) gen.set(p.id, 0);
+    if (!genKnown && !parentOf.get(p.id).length) gen.set(p.id, 0);
   }
-  let changed = true, safety = 0;
+  let changed = !genKnown, safety = 0;
   function bump(id, g) {
     const cur = gen.get(id);
     if (cur == null || g > cur) { gen.set(id, g); changed = true; }
@@ -734,8 +975,9 @@ function computeLayout() {
   }
   for (const p of state.persons) if (!gen.has(p.id)) gen.set(p.id, 0);
 
-  const labelW = new Map();
-  for (const p of state.persons) labelW.set(p.id, labelWidthOf(p));
+  const labelW = memo.labelW || new Map();
+  if (!memo.labelW) for (const p of state.persons) labelW.set(p.id, labelWidthOf(p));
+  memo.labelW = labelW;
   const widthOf = (id) => labelW.get(id) || NODE_W;
 
   // --- SLOTS ----------------------------------------------------------
@@ -801,12 +1043,31 @@ function computeLayout() {
   // Fair Anchor-Pick: KEIN Gender-Bias. Priorität: wer eigene Birth-Parents in
   // DB hat (= Anker-Verankerung in dessen Linie), sonst älterer Partner, sonst
   // lexikographische ID. Alle Sippen werden gleichberechtigt behandelt.
+  // True when the person's parents are a couple without own parents and
+  // without other children (same conditions as an upstream couple below).
+  const bringsOnlyParents = (id) => {
+    const pars = parentOf.get(id) || [];
+    if (pars.length !== 2) return false;
+    const [x, y] = pars;
+    if ((parentOf.get(x) || []).length || (parentOf.get(y) || []).length) return false;
+    if (!spouseEdges.has(x < y ? `${x}|${y}` : `${y}|${x}`)) return false;
+    return !(childOf.get(x) || []).some(c => c !== id) && !(childOf.get(y) || []).some(c => c !== id);
+  };
   const pickCoupleAnchor = (a, b) => {
+    const first = pickCoupleAnchor0(a, b);
+    return tw.anchorSwap && tw.anchorSwap[a < b ? `${a}|${b}` : `${b}|${a}`] ? (first === a ? b : a) : first;
+  };
+  const pickCoupleAnchor0 = (a, b) => {
     const pa = personById.get(a), pb = personById.get(b);
     const parentsA = (parentOf.get(a) || []).length;
     const parentsB = (parentOf.get(b) || []).length;
     if (parentsA > 0 && parentsB === 0) return a;
     if (parentsB > 0 && parentsA === 0) return b;
+    // One partner brings only their parents (an upstream couple, placed freely
+    // above their child), the other has a birth family with its own row: the
+    // latter anchors the slot and stays among their siblings.
+    const onlyA = bringsOnlyParents(a), onlyB = bringsOnlyParents(b);
+    if (onlyA !== onlyB) return onlyA ? b : a;
     const yA = year(pa?.birth_date), yB = year(pb?.birth_date);
     if (yA && yB && yA !== yB) return yA.localeCompare(yB) < 0 ? a : b;
     return a < b ? a : b;
@@ -959,7 +1220,8 @@ function computeLayout() {
       const key = a < sid ? `${a}|${sid}` : `${sid}|${a}`;
       const edge = spouseEdges.get(key);
       const w = statusWeight(edge?.status);
-      if (w === 0) rightSats.push(sid);
+      // Status decides the side; the search may turn single spouses (tw.satFlip).
+      if ((w === 0) !== !!(tw.satFlip && tw.satFlip[sid])) rightSats.push(sid);
       else leftSats.push(sid);
     }
     const sorter = (x, y) => {
@@ -1091,7 +1353,12 @@ function computeLayout() {
     }
     return out;
   }
-  if (rootAnchors.length > 1) {
+  if (tw.roots) {
+    // Order chosen by the search (searchLayoutOrder); unknown roots keep their place at the end.
+    const at = new Map(tw.roots.map((r, i) => [r, i]));
+    const before = new Map(rootAnchors.map((r, i) => [r, i]));
+    rootAnchors.sort((x, y) => (at.has(x) ? at.get(x) : 1e6 + before.get(x)) - (at.has(y) ? at.get(y) : 1e6 + before.get(y)));
+  } else if (rootAnchors.length > 1) {
     const rootOfNode = new Map();
     for (const r of rootAnchors) {
       for (const n of collectSubtreeIds(r)) rootOfNode.set(n, r);
@@ -1281,6 +1548,37 @@ function computeLayout() {
     }
   }
 
+  // --- Children follow the trunk of their parents ---------------------
+  // One slot can hold several families: the anchor with a partner on the
+  // left, the anchor alone (or with a partner who stands elsewhere), the
+  // anchor with a partner on the right. Their trunks leave the slot in that
+  // order from left to right, so their children stand in the same order;
+  // otherwise the two bars are bound to cross. Within one family the order
+  // from above stays.
+  for (const [a, kids] of childSlotsOfAnchor) {
+    if (kids.length < 2) continue;
+    const slot = slotByAnchor.get(a);
+    if (!slot || !slot.satellites.length) continue;
+    const place = (id) => {
+      if (id === a) return 0;
+      const l = slot.leftSats.indexOf(id), r = slot.rightSats.indexOf(id);
+      return l >= 0 ? -(l + 1) : r >= 0 ? r + 1 : null;
+    };
+    const rank = (c) => {
+      const at = (parentOf.get(c) || []).map(place).filter(x => x !== null);
+      return at.length ? at.reduce((x, y) => x + y, 0) / at.length : 0;
+    };
+    const keys = new Map(kids.map((c, i) => [c, [rank(c), i]]));
+    kids.sort((x, y) => keys.get(x)[0] - keys.get(y)[0] || keys.get(x)[1] - keys.get(y)[1]);
+  }
+
+  if (tw.kids) for (const [a, kids] of childSlotsOfAnchor) {
+    const want = tw.kids[a];
+    if (!want) continue;
+    const before = new Map(kids.map((k, i) => [k, i]));
+    const at = (k) => (want.indexOf(k) >= 0 ? want.indexOf(k) : 1e6 + before.get(k));
+    kids.sort((x, y) => at(x) - at(y));
+  }
   // --- place slots top-down -------------------------------------------
   // Each slot has: anchorX, satelliteXs (one per satellite), y
   const slotPos = new Map();   // anchorId -> {anchorCx, satCx: Map<satId, cx>, y, slotLeftX, width}
@@ -1595,7 +1893,9 @@ function computeLayout() {
     toPlace.push({ uc, childId, childNode, idealCx: childNode.cx, y: childNode.y - ROW_H });
   }
   toPlace.sort((a, b) => a.idealCx - b.idealCx || a.childId.localeCompare(b.childId));
+  const rangesByY = new Map();  // cleared whenever a couple is placed
   function occupiedRanges(y) {
+    if (rangesByY.has(y)) return rangesByY.get(y);
     const ranges = [];
     for (const n of nodes) {
       if (Math.abs(n.y - y) < NODE_H * 0.75) {
@@ -1603,12 +1903,13 @@ function computeLayout() {
       }
     }
     ranges.sort((a, b) => a.left - b.left);
+    rangesByY.set(y, ranges);
     return ranges;
   }
   function hasOverlap(cx, y, halfW_t) {
     const x1 = cx - halfW_t, x2 = cx + halfW_t;
     for (const r of occupiedRanges(y)) {
-      if (!(x2 < r.left || r.right < x1)) return true;
+      if (!(x2 <= r.left || r.right <= x1)) return true;
     }
     return false;
   }
@@ -1659,6 +1960,7 @@ function computeLayout() {
     const satCx    = cx + (MARRIAGE_GAP + aW) / 2;
     const anchorNode = makeNode(t.uc.anchorId, Math.round(anchorCx - aW / 2), t.y);
     const satNode    = makeNode(t.uc.satId,    Math.round(satCx    - sW / 2), t.y);
+    rangesByY.clear();
     upstreamNodes.push({ ...t.uc, childId: t.childId, anchorNode, satNode, childNode: t.childNode });
   }
   // Reinstate skipped parents so they get rendered via the normal path
@@ -1833,7 +2135,7 @@ function computeLayout() {
   // state.posOverrides is {personId: {dx}}. Applied AFTER layout so edges
   // read updated node.cx values. Updates both node AND slotPos entries so
   // sibling-bars and spouse-arcs follow.
-  if (state.posOverrides && Object.keys(state.posOverrides).length) {
+  if (!plain && state.posOverrides && Object.keys(state.posOverrides).length) {
     for (const [pid, ov] of Object.entries(state.posOverrides)) {
       const dx = Number(ov?.dx) || 0;
       if (!dx) continue;
@@ -1896,6 +2198,7 @@ function computeLayout() {
   return {
     nodes, links, posById,
     slotByAnchor, slotPos, childSlotsOfAnchor, satelliteOf, spouseEdges,
+    rootAnchors,
     forcedSatelliteOf, parentOf, primaryPartnerOf, isAnchor,
     upstreamNodes, upstreamSpouseKeys, upstreamParentEdgeKeys,
     wantedUpstreamSpouseKeys,
@@ -1938,6 +2241,127 @@ function fitTree(opts = {}) {
   renderTree();
 }
 
+// Parent lines of one layout as "bar jobs": per family the trunk x (px), the
+// horizontal bar (x1..x2) and the children, with the lane (barY) assigned per
+// generation gap. Pure: reads the layout and state.edges only, so the order
+// search can count crossings without drawing.
+const BAR_CHILD_STUB = 18;
+const BAR_PARENT_LABEL_H = 18 + 2 * NAME_LINE_H + 14 + 6;
+const BAR_LANE_STEP = 10;
+function familyBarJobs(layout) {
+  const { posById, slotByAnchor, slotPos, childSlotsOfAnchor } = layout;
+  const parentsOf = new Map();
+  const solidParent = new Set();
+  for (const e of state.edges) {
+    if (e.type !== 'parent') continue;
+    if (!parentsOf.has(e.to_id)) parentsOf.set(e.to_id, []);
+    parentsOf.get(e.to_id).push(e.from_id);
+    if (e.status !== 'hypothetical') solidParent.add(e.to_id);
+  }
+  const parentOfInLayout = (id) => parentsOf.get(id) || [];
+  const CHILD_STUB = BAR_CHILD_STUB, PARENT_LABEL_H = BAR_PARENT_LABEL_H;
+
+  // Groups of children per slot and parent set. The trunk leaves the slot
+  // between the parents that stand in it: anchor and partner -> their
+  // midpoint, one of them alone -> below that person. (A child of a
+  // satellite alone used to hang on the couple's trunk.)
+  const dropGroups = new Map();
+  const addKid = (slotAnchorId, kidId) => {
+    const pars = parentOfInLayout(kidId);
+    const other = pars.find(x => x !== slotAnchorId);
+    const key = `${slotAnchorId}|${[...pars].sort().join(',')}`;
+    if (!dropGroups.has(key)) dropGroups.set(key, { anchorId: slotAnchorId, coparentId: other || null, parentIds: pars, kids: [] });
+    if (!dropGroups.get(key).kids.includes(kidId)) dropGroups.get(key).kids.push(kidId);
+  };
+  for (const anchorId of slotByAnchor.keys()) {
+    for (const c of childSlotsOfAnchor.get(anchorId) || []) addKid(anchorId, c);
+  }
+  // Forced-satellite children (riding in a spouse's slot) get the same inline
+  // T-drop from their birth parents as every other child, regardless of which
+  // spouse's slot they were placed in.
+  const satOfMap = layout.satelliteOf || new Map();
+  const anchorSet = layout.isAnchor || new Set();
+  for (const satId of satOfMap.keys()) {
+    const pars = parentOfInLayout(satId);
+    if (!pars.length) continue;
+    let parentAnchorId = pars.find(x => anchorSet.has(x));
+    if (!parentAnchorId) {
+      for (const par of pars) {
+        if (satOfMap.has(par)) { parentAnchorId = satOfMap.get(par); break; }
+      }
+    }
+    if (!parentAnchorId) continue;
+    addKid(parentAnchorId, satId);
+  }
+
+  // One bar per drop group.
+  const jobs = [];
+  for (const g of dropGroups.values()) {
+    const kidsNodes = g.kids.map(id => posById.get(id)).filter(Boolean);
+    if (!kidsNodes.length) continue;
+    const anchorNode = posById.get(g.anchorId);
+    if (!anchorNode) continue;
+    const parentY = anchorNode.y + AVATAR_R * 2;
+    const slot = slotByAnchor.get(g.anchorId);
+    const sPos = slotPos.get(g.anchorId);
+    let parentCx = anchorNode.cx;
+    if (slot && sPos) {
+      const xs = g.parentIds.map(id => (id === g.anchorId ? sPos.anchorCx : sPos.satCx.get(id))).filter(x => x != null);
+      if (xs.length) parentCx = xs.slice(0, 2).reduce((x, y) => x + y, 0) / Math.min(xs.length, 2);
+    }
+    const px = Math.round(parentCx);
+    const kidXs = kidsNodes.map(k => Math.round(k.cx));
+    jobs.push({
+      kind: 'family', rowY: anchorNode.y, parentY, px, kidsNodes,
+      persons: [g.anchorId, ...g.parentIds, ...g.kids],
+      // dashed child drops: all incoming parent edges of the child are hypothetical
+      dashedKids: new Set(kidsNodes.filter(k => parentsOf.has(k.id) && !solidParent.has(k.id)).map(k => k.id)),
+      // Bar sitzt unterhalb des Parent-Label-Blocks und knapp uebers Kind.
+      dropStartY: parentY + PARENT_LABEL_H,
+      ceilY: Math.min(...kidsNodes.map(k => k.y)) - CHILD_STUB,
+      x1: Math.min(px, ...kidXs), x2: Math.max(px, ...kidXs), drops: [px], kids: kidXs,
+    });
+  }
+  // Upstream couples: solid T-drop from the couple midpoint down to the child;
+  // its horizontal part gets a lane like every family bar (U4/U5).
+  for (const u of layout.upstreamNodes || []) {
+    const anchorNode = u.anchorNode, satNode = u.satNode, childNode = u.childNode;
+    if (!anchorNode || !satNode || !childNode) continue;
+    const parentY = anchorNode.y + AVATAR_R * 2;
+    const px = Math.round((anchorNode.cx + satNode.cx) / 2);
+    const cx = Math.round(childNode.cx);
+    jobs.push({
+      kind: 'upstream', upstream: u, rowY: anchorNode.y, parentY, px, kidsNodes: [childNode],
+      persons: [u.anchorId, u.satId, u.childId], dashedKids: new Set(),
+      dropStartY: parentY + 2,
+      ceilY: childNode.y - CHILD_STUB,
+      x1: Math.min(px, cx), x2: Math.max(px, cx), drops: [px], kids: [cx],
+    });
+  }
+
+  // Lanes per generation gap: all bars below one parent row share the band
+  // between the name blocks and the child stubs, each on its own track.
+  const barsByRow = new Map();
+  for (const j of jobs) {
+    const k = Math.round(j.rowY);
+    if (!barsByRow.has(k)) barsByRow.set(k, []);
+    barsByRow.get(k).push(j);
+  }
+  for (const row of barsByRow.values()) {
+    const lanes = assignBarLanes(row);
+    const nLanes = Math.max(...lanes) + 1;
+    for (let i = 0; i < row.length; i++) {
+      const j = row[i];
+      const floorY = j.parentY + PARENT_LABEL_H;
+      const base = floorY + 10;
+      const room = Math.max(0, j.ceilY - base);
+      const step = nLanes > 1 ? Math.min(BAR_LANE_STEP, room / (nLanes - 1)) : 0;
+      j.barY = Math.round(Math.max(floorY, Math.min(j.ceilY, base + lanes[i] * step)));
+    }
+  }
+  return { jobs, dropGroups };
+}
+
 // --- Edge routing helpers (pure, no DOM; tested in tests/layout_lines.test.mjs)
 // Lane assignment for the horizontal child bars of one generation gap
 // (A3.T4, causes U1-U5 in docs/analyse/layout-ist.md). Each bar is
@@ -1949,12 +2373,12 @@ function fitTree(opts = {}) {
 // the lower bar; equal x of those two is collinear and costs most).
 // Returns the lane index per bar (0 = topmost, the former single barY).
 function assignBarLanes(bars, { pad = 12 } = {}) {
-  const lanes = new Array(bars.length).fill(-1);
-  const order = bars.map((_, i) => i).sort((a, b) =>
-    (bars[b].x2 - bars[b].x1) - (bars[a].x2 - bars[a].x1) || bars[a].x1 - bars[b].x1);
+  const n = bars.length;
+  const lanes = new Array(n).fill(0);
   const conflicts = (a, b) => a.x1 - pad < b.x2 && b.x1 - pad < a.x2;
   const inside = (x, bar) => x > bar.x1 && x < bar.x2;
-  // Cost when `upper` lies above `lower`.
+  // Crossings when `upper` lies above `lower`: the trunk of the lower one
+  // passes the upper bar, a child drop of the upper one passes the lower bar.
   const cost = (upper, lower) => {
     let c = 0;
     for (const x of lower.drops) if (inside(x, upper)) c++;
@@ -1962,19 +2386,74 @@ function assignBarLanes(bars, { pad = 12 } = {}) {
     for (const x of upper.kids) for (const d of lower.drops) if (Math.abs(x - d) < 1) c += 100;
     return c;
   };
-  for (const i of order) {
-    const bar = bars[i];
-    const placed = order.filter(j => lanes[j] >= 0 && conflicts(bar, bars[j]));
-    const taken = new Set(placed.map(j => lanes[j]));
-    const maxLane = Math.max(-1, ...placed.map(j => lanes[j])) + 1;
-    let best = -1, bestCost = Infinity;
-    for (let l = 0; l <= maxLane; l++) {
-      if (taken.has(l)) continue;
-      let c = 0;
-      for (const j of placed) c += lanes[j] < l ? cost(bars[j], bar) : cost(bar, bars[j]);
-      if (c < bestCost) { best = l; bestCost = c; }
+  const adj = bars.map((a, i) => bars.map((b, j) => i !== j && conflicts(a, b)));
+  const pair = bars.map((a, i) => bars.map((b, j) => (adj[i][j] ? cost(a, b) : 0)));  // pair[upper][lower]
+  const total = (order) => {
+    let c = 0;
+    for (let i = 0; i < order.length; i++) for (let j = i + 1; j < order.length; j++) c += pair[order[i]][order[j]];
+    return c;
+  };
+  // Bars whose x-ranges touch form one group; each group gets its own
+  // top-to-bottom order.
+  const seen = new Array(n).fill(false);
+  const byLength = (a, b) => (bars[b].x2 - bars[b].x1) - (bars[a].x2 - bars[a].x1) || bars[a].x1 - bars[b].x1 || a - b;
+  for (let s = 0; s < n; s++) {
+    if (seen[s]) continue;
+    const group = [];
+    const stack = [s];
+    seen[s] = true;
+    while (stack.length) {
+      const i = stack.pop();
+      group.push(i);
+      for (let j = 0; j < n; j++) if (adj[i][j] && !seen[j]) { seen[j] = true; stack.push(j); }
     }
-    lanes[i] = best;
+    group.sort(byLength);
+    // Longest bar first; every further bar goes where it adds the fewest
+    // crossings (above, between or below the placed ones; the lowest place
+    // on a tie, as before).
+    let order = [];
+    for (const i of group) {
+      let best = null, bestCost = Infinity;
+      for (let at = order.length; at >= 0; at--) {
+        const cand = [...order.slice(0, at), i, ...order.slice(at)];
+        const c = total(cand);
+        if (c < bestCost) { best = cand; bestCost = c; }
+      }
+      order = best;
+    }
+    // Small groups: check every order (at most 120); larger ones: swap
+    // neighbours while that helps.
+    let bestCost = total(order);
+    if (bestCost > 0 && order.length <= 5) {
+      const permute = (rest, head) => {
+        if (!rest.length) {
+          const c = total(head);
+          if (c < bestCost) { bestCost = c; order = head; }
+          return;
+        }
+        for (let k = 0; k < rest.length && bestCost > 0; k++) permute([...rest.slice(0, k), ...rest.slice(k + 1)], [...head, rest[k]]);
+      };
+      permute([...order], []);
+    } else if (bestCost > 0) {
+      for (let improved = true, guard = 0; improved && guard < 50; guard++) {
+        improved = false;
+        for (let k = 0; k + 1 < order.length; k++) {
+          const cand = [...order];
+          [cand[k], cand[k + 1]] = [cand[k + 1], cand[k]];
+          const c = total(cand);
+          if (c < bestCost) { bestCost = c; order = cand; improved = true; }
+        }
+      }
+    }
+    // Lane = one below the lowest conflicting bar above; bars that do not
+    // touch share a lane.
+    const placed = [];
+    for (const i of order) {
+      let lane = 0;
+      for (const j of placed) if (adj[i][j]) lane = Math.max(lane, lanes[j] + 1);
+      lanes[i] = lane;
+      placed.push(i);
+    }
   }
   return lanes;
 }
@@ -2239,70 +2718,10 @@ function renderTree() {
   // = AVATAR unten + name-gap (18) + 2 Zeilen Name (2*NAME_LINE_H) + dates (14) + Puffer.
   const PARENT_LABEL_H = 18 + 2 * NAME_LINE_H + 14 + 6;
 
-  // Build (anchor, coparent) → [childNodes] groups.
-  const dropGroups = new Map();
-  for (const anchorId of slotByAnchor.keys()) {
-    const kids = childSlotsOfAnchor.get(anchorId) || [];
-    for (const c of kids) {
-      const pars = parentOfInLayout(c);
-      const other = pars.find(x => x !== anchorId);
-      const key = `${anchorId}|${other || ''}`;
-      if (!dropGroups.has(key)) dropGroups.set(key, { anchorId, coparentId: other || null, kids: [] });
-      dropGroups.get(key).kids.push(c);
-    }
-  }
-  // Extra pass: forced-satellite children (riding in a spouse's slot) still
-  // need an inline T-drop from their birth-parents. Without this they fall
-  // through to the remote-arc fallback and the connection reads as "nach
-  // außen" even though data-wise it is a plain parent→child edge. Every
-  // family line gets the same inline rendering regardless of which spouse's
-  // slot the child was placed in.
-  const satOfMap = state.layout.satelliteOf || new Map();
-  const anchorSet = state.layout.isAnchor || new Set();
-  for (const satId of satOfMap.keys()) {
-    const pars = parentOfInLayout(satId);
-    if (!pars.length) continue;
-    let parentAnchorId = pars.find(x => anchorSet.has(x));
-    if (!parentAnchorId) {
-      for (const par of pars) {
-        if (satOfMap.has(par)) { parentAnchorId = satOfMap.get(par); break; }
-      }
-    }
-    if (!parentAnchorId) continue;
-    const other = pars.find(x => x !== parentAnchorId);
-    const key = `${parentAnchorId}|${other || ''}`;
-    if (!dropGroups.has(key)) dropGroups.set(key, { anchorId: parentAnchorId, coparentId: other || null, kids: [] });
-    if (!dropGroups.get(key).kids.includes(satId)) dropGroups.get(key).kids.push(satId);
-  }
+  // Bars of all families, lanes assigned (shared with the order search).
+  const { jobs: barJobs, dropGroups } = familyBarJobs(state.layout);
   function parentOfInLayout(childId) {
-    const edges = state.edges.filter(e => e.type === 'parent' && e.to_id === childId);
-    return edges.map(e => e.from_id);
-  }
-
-  // Collect one bar per drop group; lanes are assigned per generation gap
-  // below (assignBarLanes), so every parent pair gets its own track.
-  const barJobs = [];
-  for (const g of dropGroups.values()) {
-    const kidsNodes = g.kids.map(id => posById.get(id)).filter(Boolean);
-    if (!kidsNodes.length) continue;
-    const anchorNode = posById.get(g.anchorId);
-    if (!anchorNode) continue;
-    const parentY = anchorNode.y + AVATAR_R * 2;
-    const slot = slotByAnchor.get(g.anchorId);
-    const sPos = slotPos.get(g.anchorId);
-    let parentCx = anchorNode.cx;
-    if (g.coparentId && slot && sPos && sPos.satCx.has(g.coparentId)) {
-      parentCx = Math.round((sPos.anchorCx + sPos.satCx.get(g.coparentId)) / 2);
-    }
-    const px = Math.round(parentCx);
-    const kidXs = kidsNodes.map(k => Math.round(k.cx));
-    barJobs.push({
-      kind: 'family', rowY: anchorNode.y, parentY, px, kidsNodes,
-      // Bar sitzt unterhalb des Parent-Label-Blocks und knapp uebers Kind.
-      dropStartY: parentY + PARENT_LABEL_H,
-      ceilY: Math.min(...kidsNodes.map(k => k.y)) - CHILD_STUB,
-      x1: Math.min(px, ...kidXs), x2: Math.max(px, ...kidXs), drops: [px], kids: kidXs,
-    });
+    return state.edges.filter(e => e.type === 'parent' && e.to_id === childId).map(e => e.from_id);
   }
 
   // Parent edges not drawn above (satellite → own child, or cross-tree):
@@ -2313,7 +2732,7 @@ function renderTree() {
   for (const g of dropGroups.values()) {
     for (const c of g.kids) {
       drawnParent.add(`${g.anchorId}|${c}`);
-      if (g.coparentId) drawnParent.add(`${g.coparentId}|${c}`);
+      for (const pid of g.parentIds) drawnParent.add(`${pid}|${c}`);
     }
   }
   // Group remote parent-edges per child.
@@ -2394,43 +2813,16 @@ function renderTree() {
       edgeG.appendChild(lbl);
     }
 
-    // Solid T-drop from the couple midpoint down to the child; its
-    // horizontal part gets a lane like every family bar (U4/U5).
-    const parentY = anchorNode.y + AVATAR_R * 2;
-    const px = Math.round((anchorNode.cx + satNode.cx) / 2);
-    const cx = Math.round(childNode.cx);
-    barJobs.push({
-      kind: 'upstream', rowY: anchorNode.y, parentY, px, kidsNodes: [childNode],
-      // With a foreign node between the two (after a drag) the drop starts
-      // below the name blocks instead of between the avatars.
-      dropStartY: route.detour ? parentY + PARENT_LABEL_H : parentY + 2,
-      ceilY: childNode.y - CHILD_STUB,
-      x1: Math.min(px, cx), x2: Math.max(px, cx), drops: [px], kids: [cx],
-    });
-  }
-
-  // Lanes per generation gap: all bars below one parent row share the band
-  // between the name blocks and the child stubs, each on its own track.
-  const LANE_STEP = 10;
-  const barsByRow = new Map();
-  for (const j of barJobs) {
-    const k = Math.round(j.rowY);
-    if (!barsByRow.has(k)) barsByRow.set(k, []);
-    barsByRow.get(k).push(j);
-  }
-  for (const jobs of barsByRow.values()) {
-    const lanes = assignBarLanes(jobs);
-    const nLanes = Math.max(...lanes) + 1;
-    for (let i = 0; i < jobs.length; i++) {
-      const j = jobs[i];
-      const floorY = j.parentY + PARENT_LABEL_H;
-      const base = floorY + 10;
-      const room = Math.max(0, j.ceilY - base);
-      const step = nLanes > 1 ? Math.min(LANE_STEP, room / (nLanes - 1)) : 0;
-      const barY = Math.round(Math.max(floorY, Math.min(j.ceilY, base + lanes[i] * step)));
-      drawBar(j, barY);
+    // The solid T-drop to the child is one of barJobs. With a foreign node
+    // between the two (after a drag) the drop starts below the name blocks
+    // instead of between the avatars.
+    if (route.detour) {
+      const job = barJobs.find(j => j.upstream === u);
+      if (job) job.dropStartY = job.parentY + PARENT_LABEL_H;
     }
   }
+
+  for (const j of barJobs) drawBar(j, j.barY);
   function drawBar(j, barY) {
     const { px, kidsNodes } = j;
     if (j.kind === 'upstream') {
