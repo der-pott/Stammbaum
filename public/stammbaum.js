@@ -139,14 +139,50 @@ const state = {
   latestRunCache: new Map(),
   focusLineage: localStorage.getItem('sb-focus-lineage') === '1',
   editMode: false,
-  posOverrides: (() => {
-    try { return JSON.parse(localStorage.getItem('sb-pos-overrides') || '{}') || {}; }
-    catch(e) { return {}; }
-  })(),
+  posOverrides: {},  // filled by loadPosOverrides() once the tree is loaded
 };
 const GRID_X = 50;  // horizontal snap grid for manual layout tweaks
+
+// Manual positions ({personId: {dx}}) are offsets from the automatic place of
+// a person, so they only make sense on the layout they were dragged on. They
+// are stored with that layout's signature and dropped when the data or the
+// placement rules changed; applied to another layout they put people on top
+// of lines and of each other. The former key 'sb-pos-overrides' had no
+// signature and is no longer read.
+const POS_KEY = 'sb-pos-overrides-v2';
+function posOverridesFor(saved, sig) {
+  if (!saved || typeof saved !== 'object' || saved.sig !== sig) return {};
+  return saved.ov && typeof saved.ov === 'object' ? saved.ov : {};
+}
+function loadPosOverrides() {
+  let saved = null;
+  try { saved = JSON.parse(localStorage.getItem(POS_KEY) || 'null'); } catch (e) {}
+  state.posOverrides = posOverridesFor(saved, layoutSignature());
+}
 function savePosOverrides() {
-  try { localStorage.setItem('sb-pos-overrides', JSON.stringify(state.posOverrides || {})); } catch(e) {}
+  try { localStorage.setItem(POS_KEY, JSON.stringify({ sig: layoutSignature(), ov: state.posOverrides || {} })); } catch(e) {}
+}
+
+// "Auto-Ausrichten": back to the automatic layout. Drops the manual positions
+// and the remembered order, so the tree is placed from scratch. Returns
+// whether there were manual positions; undoAutoAlign() puts those back.
+let autoAlignUndo = null;
+function autoAlign() {
+  const prev = state.posOverrides || {};
+  const had = Object.keys(prev).length > 0;
+  autoAlignUndo = had ? prev : null;
+  state.posOverrides = {};
+  savePosOverrides();
+  try { localStorage.removeItem(LAYOUT_ORDER_KEY); } catch (e) {}
+  layoutSearch.sig = null;
+  return had;
+}
+function undoAutoAlign() {
+  if (!autoAlignUndo) return false;
+  state.posOverrides = autoAlignUndo;
+  autoAlignUndo = null;
+  savePosOverrides();
+  return true;
 }
 
 // Compute set of person IDs in the lineage of a focus person:
@@ -227,6 +263,7 @@ async function reload() {
   const firstLoad = !state.persons.length;
   state.persons = t.persons;
   state.edges = t.edges;
+  loadPosOverrides();
   const h = parseHash();
   if (h && state.persons.some(p => p.id === h)) state.selected = h;
   if (firstLoad && document.fonts && document.fonts.ready) {
@@ -254,9 +291,7 @@ function applyRole() {
   const canEdit = state.role === 'editor';
   for (const el of document.querySelectorAll('[data-editor]')) el.hidden = !canEdit;
   const editBtn = document.getElementById('btn-edit-layout');
-  const resetBtn = document.getElementById('btn-reset-layout');
   if (editBtn) editBtn.hidden = !canEdit;
-  if (resetBtn) resetBtn.hidden = !canEdit;
   if (loggedIn) startAnniversariesPolling();
 }
 
@@ -644,6 +679,10 @@ function labelWidthOf(person) {
 // localStorage), so a redraw or a drag never searches again.
 const LAYOUT_SEARCH_BUDGET = 400;
 const LAYOUT_ORDER_KEY = 'sb-layout-order-v1';
+// Raise with every change to the placement or the order search: the signature
+// changes with it, so no browser keeps an order or manual positions that were
+// made for the former placement.
+const LAYOUT_VERSION = 2;
 const layoutSearch = { sig: null, tw: null, evals: 0, searches: 0 };
 
 function layoutSearchStats() {
@@ -657,7 +696,7 @@ function layoutSignature() {
   const text = ps.join('|') + '#' + es.join('|');
   let h = 5381;
   for (let i = 0; i < text.length; i++) h = ((h << 5) + h + text.charCodeAt(i)) | 0;
-  return `${state.persons.length}.${state.edges.length}.${text.length}.${h}`;
+  return `v${LAYOUT_VERSION}.${state.persons.length}.${state.edges.length}.${text.length}.${h}`;
 }
 
 function computeLayout() {
@@ -3102,7 +3141,7 @@ function setupPanZoom() {
     };
   }
   const editBtn = document.getElementById('btn-edit-layout');
-  const resetBtn = document.getElementById('btn-reset-layout');
+  const alignBtn = document.getElementById('btn-auto-align');
   if (editBtn) {
     editBtn.onclick = () => {
       state.editMode = !state.editMode;
@@ -3111,12 +3150,15 @@ function setupPanZoom() {
       renderTree();
     };
   }
-  if (resetBtn) {
-    resetBtn.onclick = () => {
-      if (!confirm('Alle manuellen Positionen löschen?')) return;
-      state.posOverrides = {};
-      savePosOverrides();
-      renderTree();
+  if (alignBtn) {
+    alignBtn.onclick = () => {
+      const had = autoAlign();
+      fitTree({ all: true });
+      if (!had) { toast('Baum automatisch ausgerichtet'); return; }
+      toast('Baum automatisch ausgerichtet, verschobene Positionen verworfen', 'ok', {
+        label: 'Rückgängig',
+        run: () => { if (undoAutoAlign()) renderTree(); },
+      });
     };
   }
 }
@@ -5820,12 +5862,19 @@ window.addEventListener('keydown', (ev) => {
 });
 
 /* ----- Toasts ----------------------------------------------------- */
-function toast(msg, kind = 'ok') {
+// action: optional { label, run } shown as a button; such a toast stays longer.
+function toast(msg, kind = 'ok', action = null) {
   const host = document.getElementById('toasts');
   if (!host) return;
   const el = h('div', { class: `toast toast-${kind}` }, msg);
+  const close = () => { el.classList.add('fade'); setTimeout(() => el.remove(), 300); };
+  if (action) {
+    const btn = h('button', { class: 'toast-action', type: 'button' }, action.label);
+    btn.onclick = () => { action.run(); close(); };
+    el.appendChild(btn);
+  }
   host.appendChild(el);
-  setTimeout(() => { el.classList.add('fade'); setTimeout(() => el.remove(), 300); }, 3500);
+  setTimeout(close, action ? 10000 : 3500);
 }
 
 /* ----- Periodic badge refresh ------------------------------------ */
