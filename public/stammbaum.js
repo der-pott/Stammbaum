@@ -4448,7 +4448,9 @@ function openImageUpload(personId) {
 }
 
 /* --- Lightbox ------------------------------------------------------- */
-const lb = { personId: null, idx: 0, zoom: 1, panX: 0, panY: 0 };
+// Two views: "fit" shows the whole attachment inside the window, a click
+// switches to the real pixel size with scrollbars, the next click goes back.
+const lb = { personId: null, idx: 0, full: false };
 
 function openLightbox(personId, idx) {
   const images = state.images.get(personId) || [];
@@ -4463,16 +4465,32 @@ function closeLightbox() {
   document.getElementById('lightbox').hidden = true;
   document.body.style.overflow = '';
 }
+function setLightboxFull(full) {
+  const stage = document.getElementById('lightbox-stage');
+  lb.full = full;
+  stage.classList.toggle('zoomed', full);
+  if (!full) { stage.scrollLeft = 0; stage.scrollTop = 0; }
+}
+// Whether the real size is larger than what the fitted view shows.
+function lightboxCanZoom() {
+  const img = document.getElementById('lightbox-img');
+  if (!img.naturalWidth) return false;
+  if (lb.full) return true;
+  return img.naturalWidth > img.clientWidth + 1 || img.naturalHeight > img.clientHeight + 1;
+}
+function updateLightboxZoomable() {
+  document.getElementById('lightbox-stage').classList.toggle('zoomable', lightboxCanZoom());
+}
 function showLightbox() {
   const images = state.images.get(lb.personId) || [];
   const img = images[lb.idx];
   if (!img) return;
   const el = document.getElementById('lightbox-img');
+  setLightboxFull(false);
+  document.getElementById('lightbox-stage').classList.remove('zoomable');
+  el.onload = updateLightboxZoomable;
   el.src = '/api/images/' + img.id;
   el.alt = img.caption || img.role || '';
-  lb.zoom = 1; lb.panX = 0; lb.panY = 0;
-  el.style.transform = 'translate(0, 0) scale(1)';
-  document.getElementById('lightbox-stage').classList.remove('zoomed');
   document.getElementById('lightbox-caption').textContent = [img.role, img.caption].filter(Boolean).join(' · ');
   document.getElementById('lightbox-prev').style.visibility = lb.idx > 0 ? 'visible' : 'hidden';
   document.getElementById('lightbox-next').style.visibility = lb.idx < images.length - 1 ? 'visible' : 'hidden';
@@ -4480,19 +4498,17 @@ function showLightbox() {
 function toggleLightboxZoom(ev) {
   const stage = document.getElementById('lightbox-stage');
   const img = document.getElementById('lightbox-img');
-  if (lb.zoom === 1) {
-    lb.zoom = 2.4;
-    const rect = img.getBoundingClientRect();
-    const px = (ev.clientX - rect.left) / rect.width - 0.5;
-    const py = (ev.clientY - rect.top) / rect.height - 0.5;
-    lb.panX = -px * rect.width * (lb.zoom - 1);
-    lb.panY = -py * rect.height * (lb.zoom - 1);
-    stage.classList.add('zoomed');
-  } else {
-    lb.zoom = 1; lb.panX = 0; lb.panY = 0;
-    stage.classList.remove('zoomed');
-  }
-  img.style.transform = `translate(${lb.panX}px, ${lb.panY}px) scale(${lb.zoom})`;
+  if (lb.full) { setLightboxFull(false); updateLightboxZoomable(); return; }
+  if (!lightboxCanZoom()) return;
+  // Remember which point of the picture was clicked, then scroll so that the
+  // same point lies under the pointer in the real-size view.
+  const before = img.getBoundingClientRect();
+  const fx = Math.min(1, Math.max(0, (ev.clientX - before.left) / before.width));
+  const fy = Math.min(1, Math.max(0, (ev.clientY - before.top) / before.height));
+  setLightboxFull(true);
+  const after = img.getBoundingClientRect();
+  stage.scrollLeft += after.left + fx * after.width - ev.clientX;
+  stage.scrollTop += after.top + fy * after.height - ev.clientY;
 }
 
 /* --- AI Research ---------------------------------------------------- */
