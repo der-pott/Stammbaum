@@ -42,7 +42,9 @@ test('echte Baumstruktur: keine durchgezogene Linie kreuzt eine andere', () => {
   // is drawn as the dashed arc.
   assert.ok(m.detail.cross.every(c => c.a.dashed || c.b.dashed), 'jede uebrige Kreuzung hat eine gestrichelte Linie');
   assert.ok(m.crossings <= 4, `Kreuzungen mit gestrichelten Linien ${m.crossings}, vorher 9 Kreuzungen gesamt`);
-  assert.ok(m.width <= 4332, `Breite ${m.width} px, vorher 4332 px`);
+  // 4332 px before 29.12.2026; 103 px wider since the room below parents of a
+  // child that married into another branch stays free (tests/layout_away_child.test.mjs).
+  assert.ok(m.width <= 4435, `Breite ${m.width} px, Grenze 4435 px`);
 });
 
 test('Schwiegereltern beider Ehepartner stehen in der Reihenfolge ihrer Kinder', () => {

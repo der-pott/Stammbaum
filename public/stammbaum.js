@@ -682,7 +682,7 @@ const LAYOUT_ORDER_KEY = 'sb-layout-order-v1';
 // Raise with every change to the placement or the order search: the signature
 // changes with it, so no browser keeps an order or manual positions that were
 // made for the former placement.
-const LAYOUT_VERSION = 2;
+const LAYOUT_VERSION = 3;
 const layoutSearch = { sig: null, tw: null, evals: 0, searches: 0 };
 
 function layoutSearchStats() {
@@ -1320,6 +1320,23 @@ function computeLayoutCore(tw = {}, plain = false, memo = {}) {
     childSlotsOfAnchor.get(parentAnchor).push(c);
   }
 
+  // Children who stand in their spouse's slot elsewhere in the tree: their
+  // parents' slot still sends a solid bar to them (familyBarJobs). Same
+  // resolution of the parent slot as there.
+  const awayKidsOfAnchor = new Map();  // anchorId -> [childId]
+  for (const kid of satelliteOf.keys()) {
+    const pars = parentOf.get(kid) || [];
+    let parentAnchor = pars.find(x => isAnchor.has(x));
+    if (!parentAnchor) {
+      for (const par of pars) {
+        if (satelliteOf.has(par)) { parentAnchor = satelliteOf.get(par); break; }
+      }
+    }
+    if (!parentAnchor || parentAnchor === satelliteOf.get(kid)) continue;
+    if (!awayKidsOfAnchor.has(parentAnchor)) awayKidsOfAnchor.set(parentAnchor, []);
+    awayKidsOfAnchor.get(parentAnchor).push(kid);
+  }
+
   // Order sibling slots by birth-year of their anchor.
   for (const [a, kids] of childSlotsOfAnchor) {
     kids.sort((x, y) => {
@@ -1758,6 +1775,14 @@ function computeLayoutCore(tw = {}, plain = false, memo = {}) {
       const total = ups.reduce((s, u) => s + u.w, 0) + (ups.length - 1) * (2 * UPSTREAM_PAD + 1);
       const mid = ups.reduce((s, u) => s + u.cx, 0) / ups.length;
       ct.set(pos.y - ROW_H, [mid - total / 2 - 1, mid + total / 2 + 1]);
+    }
+    // A child that married into another branch leaves the row below this
+    // slot empty, and its bar runs sideways through that gap. Keep the room
+    // below the slot: without it the neighbouring branch slides under these
+    // parents and its sibling bar runs right beside the long bar.
+    for (const kid of awayKidsOfAnchor.get(a) || []) {
+      const ky = marginT + (gen.get(kid) ?? 0) * ROW_H;
+      if (ky > pos.y) mergeContour(ct, new Map([[ky, [pos.slotLeftX, pos.slotLeftX + pos.width]]]));
     }
     return ct;
   }
